@@ -1,6 +1,7 @@
 """The model query builder: the query builder plus hydration, scopes, eager loading.
 
     Post.where('published', True).with_('author').latest().paginate(15)
+    await Post.where('published', True).with_('author').latest().paginateAsync(15)
 
 Every method the plain query builder has is available here. Reading methods
 return Model instances instead of dict rows. Anything not defined on this
@@ -9,8 +10,9 @@ class is forwarded to the underlying query builder, and the chain continues.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Generic, Iterable, Self, TypeVar, overload
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Generic, Iterable, Self, TypeVar, overload
 
+from venomorm.asynchronous import settle
 from venomorm.collection import Collection
 from venomorm.exceptions import ModelNotFound, RelationNotFound
 from venomorm.pagination import CursorPaginator, LengthAwarePaginator, Paginator
@@ -46,6 +48,7 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
         this._existsAliases: set[str] = set()
         this._queryCasts: dict[str, Any] = {}
         this.query.rowProcessor = this.hydrate
+        this.query.asyncRowProcessor = this._hydrateAsync
         if hasattr(this.query, "beforeQuery"):
             # Global scopes apply when the SQL is compiled, so every forwarded method sees them
             this.query.beforeQuery(this._applyScopesTo)
@@ -84,11 +87,29 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
     # Hydration -------------------------------------------------------------
 
     def hydrate(this, rows: list[dict[str, Any]]) -> Collection[ModelT]:
+        models = this._hydrateRows(rows, this.modelClass._fromRow)
+        if models and this.eagerLoad:
+            this.eagerLoadRelations(models)
+        return models
+
+    async def _hydrateAsync(this, rows: list[dict[str, Any]]) -> Collection[ModelT]:
+        """hydrate() for an async query: the same models, then the retrieved event and the eager
+        loads awaited. The models remember they came from async code, so reading a relationship
+        that is not loaded raises instead of blocking the event loop."""
+        models = this._hydrateRows(rows, this.modelClass._newFromRow)
+        for model in models:
+            model.__dict__["_loadedAsync"] = True
+            await model._fireEventAsync("retrieved")
+        if models and this.eagerLoad:
+            await this._eagerLoadRelationsAsync(models)
+        return models
+
+    def _hydrateRows(this, rows: list[dict[str, Any]], build: Callable[[dict[str, Any]], Any]) -> Collection[ModelT]:
         if this._existsAliases:
             # SQLite and MySQL answer exists() with 1 or 0; withExists promises a bool.
             rows = [{key: (bool(value) if key in this._existsAliases and value is not None else value)
                      for key, value in row.items()} for row in rows]
-        models = Collection([this.modelClass._fromRow(row) for row in rows])
+        models = Collection([build(row) for row in rows])
         if this._queryCasts:
             for model in models:
                 model.mergeCasts(this._queryCasts)
@@ -98,23 +119,36 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
             if Model._preventsLazyLoading:
                 for model in models:
                     model.__dict__["_preventsLazyLoading"] = True
-        if models and this.eagerLoad:
-            this.eagerLoadRelations(models)
         return models
 
     def eagerLoadRelations(this, models: Collection) -> Collection:
+        for name, constraint, nested in this._topLevelEagerLoads():
+            this._relationNamed(name).eagerLoad(models, name, constraint, nested)
+        return models
+
+    async def _eagerLoadRelationsAsync(this, models: Collection) -> Collection:
+        for name, constraint, nested in this._topLevelEagerLoads():
+            await this._relationNamed(name).eagerLoadAsync(models, name, constraint, nested)
+        return models
+
+    def _topLevelEagerLoads(this) -> list[tuple[str, Callable | None, dict]]:
+        """Each relation to load on these models, with its constraint and what to load below it."""
+        loads = []
         for name, constraint in this.eagerLoad.items():
             if "." in name:
                 continue
             nested = {key.split(".", 1)[1]: value for key, value in this.eagerLoad.items() if key.startswith(name + ".")}
-            this._eagerLoadRelation(models, name, constraint, nested)
-        return models
+            loads.append((name, constraint, nested))
+        return loads
 
-    def _eagerLoadRelation(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
+    def _relationNamed(this, name: str) -> Any:
         relation = this.modelClass._relationFor(name)
         if relation is None:
             raise RelationNotFound(this.modelClass.__name__, name)
-        relation.eagerLoad(models, name, constraint, nested)
+        return relation
+
+    def _eagerLoadRelation(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
+        this._relationNamed(name).eagerLoad(models, name, constraint, nested)
 
     # Eager loading ---------------------------------------------------------
 
@@ -577,7 +611,9 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
     @overload
     def findOrFail(this, key: Any, *columns: Any) -> ModelT: ...
     def findOrFail(this, key: Any, *columns: Any) -> Any:
-        result = this.find(key, *columns)
+        return this._foundOrFail(key, this.find(key, *columns))
+
+    def _foundOrFail(this, key: Any, result: Any) -> Any:
         if isinstance(key, (list, tuple, set)):
             if len(result) != len(set(key)):
                 missing = [value for value in key if value not in {model.getKey() for model in result}]
@@ -642,10 +678,13 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
     def cursorPaginate(this, perPage: int | None = None, columns: Iterable[str] = ("*",), cursorName: str = "cursor",
                        cursor: Any = None) -> CursorPaginator[ModelT]:
         """Keyset pagination. With no orderBy, models are ordered by their primary key, as in Laravel."""
+        this._orderByKeyUnlessOrdered()
+        return this.query.cursorPaginate(perPage or this.modelClass.perPage, columns, cursorName, cursor)
+
+    def _orderByKeyUnlessOrdered(this) -> None:
         this._applyGlobalScopes()
         if not this.query.orders:
             this.query.orderBy(this.modelClass.qualifyColumn(this.modelClass.primaryKey))
-        return this.query.cursorPaginate(perPage or this.modelClass.perPage, columns, cursorName, cursor)
 
     def chunk(this, size: int, callback: Callable) -> bool:
         this._applyGlobalScopes()
@@ -664,9 +703,7 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
     def lazy(this, chunkSize: int = 1000) -> Any:
         """A LazyCollection that reads chunkSize rows at a time. With no orderBy, models are
         ordered by their primary key, as in Laravel."""
-        this._applyGlobalScopes()
-        if not this.query.orders:
-            this.query.orderBy(this.modelClass.qualifyColumn(this.modelClass.primaryKey))
+        this._orderByKeyUnlessOrdered()
         return this.query.lazy(chunkSize)
 
     def _keyColumn(this, column: str | None, alias: str | None) -> tuple[str, str | None]:
@@ -730,20 +767,26 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
         return model
 
     def update(this, values: dict[str, Any]) -> int:
+        return this.query.update(this._valuesForUpdate(values))
+
+    def _valuesForUpdate(this, values: dict[str, Any]) -> dict[str, Any]:
         this._applyGlobalScopes()
         if this.modelClass.timestamps and this.modelClass.UPDATED_AT and this.modelClass.UPDATED_AT not in values:
             from venomorm.casts import now
 
             values = {**values, this.modelClass.UPDATED_AT: now().strftime("%Y-%m-%d %H:%M:%S")}
-        return this.query.update(this.modelClass._castForDatabase(values))
+        return this.modelClass._castForDatabase(values)
 
     def delete(this) -> int:
         this._applyGlobalScopes()
         if this.modelClass.usesSoftDeletes():
-            from venomorm.casts import now
-
-            return this.query.update({this.modelClass.DELETED_AT: now().strftime("%Y-%m-%d %H:%M:%S")})
+            return this.query.update(this._softDeleteValues())
         return this.query.delete()
+
+    def _softDeleteValues(this) -> dict[str, Any]:
+        from venomorm.casts import now
+
+        return {this.modelClass.DELETED_AT: now().strftime("%Y-%m-%d %H:%M:%S")}
 
     def forceDelete(this) -> int:
         return this.query.delete()
@@ -751,6 +794,197 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
     def restore(this) -> int:
         this.withTrashed()
         return this.query.update({this.modelClass.DELETED_AT: None})
+
+    # Async -----------------------------------------------------------------
+    # The same reads and writes, awaited. Scopes, soft deletes, hydration, casts and eager loading
+    # are the sync code above; the query builder's *Async methods run the SQL.
+
+    async def getAsync(this, *columns: Any) -> Collection[ModelT]:
+        this._applyGlobalScopes()
+        return await this.query.getAsync(*columns)
+
+    async def allAsync(this, *columns: Any) -> Collection[ModelT]:
+        return await this.getAsync(*columns)
+
+    async def firstAsync(this, *columns: Any) -> ModelT | None:
+        this._applyGlobalScopes()
+        return await this.query.firstAsync(*columns)
+
+    async def firstOrFailAsync(this, *columns: Any) -> ModelT:
+        model = await this.firstAsync(*columns)
+        if model is None:
+            raise ModelNotFound(this.modelClass.__name__)
+        return model
+
+    if TYPE_CHECKING:
+        async def soleAsync(this, *columns: Any) -> ModelT: ...
+
+    async def firstOrAsync(this, callback: Callable[[], Any] | Any, *columns: Any) -> Any:
+        model = await this.firstAsync(*columns)
+        if model is not None:
+            return model
+        return await settle(callback()) if callable(callback) else callback
+
+    @overload
+    async def findAsync(this, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[ModelT]: ...
+    @overload
+    async def findAsync(this, key: Any, *columns: Any) -> ModelT | None: ...
+    async def findAsync(this, key: Any, *columns: Any) -> Any:
+        keyName = this.modelClass.getQualifiedKeyName()
+        if isinstance(key, (list, tuple, set, Collection)):
+            return await this.whereIn(keyName, list(key)).getAsync(*columns)
+        return await this.where(keyName, "=", key).firstAsync(*columns)
+
+    async def findManyAsync(this, keys: Iterable[Any], *columns: Any) -> Collection[ModelT]:
+        return await this.whereIn(this.modelClass.getQualifiedKeyName(), list(keys)).getAsync(*columns)
+
+    @overload
+    async def findOrFailAsync(this, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[ModelT]: ...
+    @overload
+    async def findOrFailAsync(this, key: Any, *columns: Any) -> ModelT: ...
+    async def findOrFailAsync(this, key: Any, *columns: Any) -> Any:
+        return this._foundOrFail(key, await this.findAsync(key, *columns))
+
+    async def findOrAsync(this, key: Any, callback: Callable[[], Any] | Any) -> Any:
+        model = await this.findAsync(key)
+        if model is not None:
+            return model
+        return await settle(callback()) if callable(callback) else callback
+
+    async def firstWhereAsync(this, column: Any, operator: Any = None, value: Any = None) -> ModelT | None:
+        return await this.where(column, operator, value).firstAsync()
+
+    async def pluckAsync(this, column: str, key: str | None = None) -> Collection:
+        this._applyGlobalScopes()
+        return await this.query.pluckAsync(column, key)
+
+    async def valueAsync(this, column: str) -> Any:
+        this._applyGlobalScopes()
+        return await this.query.valueAsync(column)
+
+    async def countAsync(this, column: str = "*") -> int:
+        this._applyGlobalScopes()
+        return await this.query.countAsync(column)
+
+    async def existsAsync(this) -> bool:
+        this._applyGlobalScopes()
+        return await this.query.existsAsync()
+
+    async def doesntExistAsync(this) -> bool:
+        return not await this.existsAsync()
+
+    async def sumAsync(this, column: str) -> Any:
+        this._applyGlobalScopes()
+        return await this.query.sumAsync(column)
+
+    async def avgAsync(this, column: str) -> Any:
+        this._applyGlobalScopes()
+        return await this.query.avgAsync(column)
+
+    async def maxAsync(this, column: str) -> Any:
+        this._applyGlobalScopes()
+        return await this.query.maxAsync(column)
+
+    async def minAsync(this, column: str) -> Any:
+        this._applyGlobalScopes()
+        return await this.query.minAsync(column)
+
+    async def paginateAsync(this, perPage: int | None = None, columns: Iterable[str] = ("*",), pageName: str = "page",
+                            page: int | None = None) -> LengthAwarePaginator[ModelT]:
+        this._applyGlobalScopes()
+        return await this.query.paginateAsync(perPage or this.modelClass.perPage, columns, pageName, page)
+
+    async def simplePaginateAsync(this, perPage: int | None = None, columns: Iterable[str] = ("*",), pageName: str = "page",
+                                  page: int | None = None) -> Paginator[ModelT]:
+        this._applyGlobalScopes()
+        return await this.query.simplePaginateAsync(perPage or this.modelClass.perPage, columns, pageName, page)
+
+    async def cursorPaginateAsync(this, perPage: int | None = None, columns: Iterable[str] = ("*",),
+                                  cursorName: str = "cursor", cursor: Any = None) -> CursorPaginator[ModelT]:
+        this._orderByKeyUnlessOrdered()
+        return await this.query.cursorPaginateAsync(perPage or this.modelClass.perPage, columns, cursorName, cursor)
+
+    async def chunkAsync(this, size: int, callback: Callable) -> bool:
+        this._applyGlobalScopes()
+        return await this.query.chunkAsync(size, callback)
+
+    async def eachAsync(this, callback: Callable, size: int = 1000) -> bool:
+        this._applyGlobalScopes()
+        return await this.query.eachAsync(callback, size)
+
+    async def chunkByIdAsync(this, count: int, callback: Callable, column: str | None = None, alias: str | None = None) -> bool:
+        this._applyGlobalScopes()
+        return await this.query.chunkByIdAsync(count, callback, *this._keyColumn(column, alias))
+
+    async def eachByIdAsync(this, callback: Callable, count: int = 1000, column: str | None = None,
+                            alias: str | None = None) -> bool:
+        this._applyGlobalScopes()
+        return await this.query.eachByIdAsync(callback, count, *this._keyColumn(column, alias))
+
+    def cursorAsync(this) -> AsyncIterator[ModelT]:
+        """`async for post in Post.query().cursorAsync()`: models one at a time, from one query."""
+        this._applyGlobalScopes()
+        return this.query.cursorAsync()
+
+    def lazyAsync(this, chunkSize: int = 1000) -> AsyncIterator[ModelT]:
+        """`async for user in User.query().lazyAsync()`: chunkSize rows per query, ordered by the
+        primary key when the query has no orderBy."""
+        this._orderByKeyUnlessOrdered()
+        return this.query.lazyAsync(chunkSize)
+
+    def lazyByIdAsync(this, chunkSize: int = 1000, column: str | None = None, alias: str | None = None) -> AsyncIterator[ModelT]:
+        this._applyGlobalScopes()
+        return this.query.lazyByIdAsync(chunkSize, *this._keyColumn(column, alias))
+
+    def lazyByIdDescAsync(this, chunkSize: int = 1000, column: str | None = None,
+                          alias: str | None = None) -> AsyncIterator[ModelT]:
+        this._applyGlobalScopes()
+        return this.query.lazyByIdDescAsync(chunkSize, *this._keyColumn(column, alias))
+
+    async def createAsync(this, attributes: dict[str, Any] | None = None) -> ModelT:
+        model = this.newModelInstance(attributes)
+        await model.saveAsync()
+        return model
+
+    async def forceCreateAsync(this, attributes: dict[str, Any]) -> ModelT:
+        model = this.newModelInstance()
+        model.forceFill(attributes)
+        await model.saveAsync()
+        return model
+
+    async def firstOrNewAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> ModelT:
+        model = await this.where(attributes).firstAsync()
+        if model is not None:
+            return model
+        return this.newModelInstance({**attributes, **(values or {})})
+
+    async def firstOrCreateAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> ModelT:
+        model = await this.where(attributes).firstAsync()
+        if model is not None:
+            return model
+        return await this.createAsync({**attributes, **(values or {})})
+
+    async def updateOrCreateAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> ModelT:
+        model = await this.firstOrNewAsync(attributes)
+        model.fill(values or {})
+        await model.saveAsync()
+        return model
+
+    async def updateAsync(this, values: dict[str, Any]) -> int:
+        return await this.query.updateAsync(this._valuesForUpdate(values))
+
+    async def deleteAsync(this) -> int:
+        this._applyGlobalScopes()
+        if this.modelClass.usesSoftDeletes():
+            return await this.query.updateAsync(this._softDeleteValues())
+        return await this.query.deleteAsync()
+
+    async def forceDeleteAsync(this) -> int:
+        return await this.query.deleteAsync()
+
+    async def restoreAsync(this) -> int:
+        this.withTrashed()
+        return await this.query.updateAsync({this.modelClass.DELETED_AT: None})
 
     # Copies ----------------------------------------------------------------
 

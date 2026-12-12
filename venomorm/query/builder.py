@@ -2,8 +2,11 @@
 
     DB.table('users').where('votes', '>', 100).orderBy('name').get()
     DB.table('users').whereIn('id', [1, 2, 3]).update({'active': True})
+    await DB.table('users').where('votes', '>', 100).getAsync()
 
-The builder only collects parts. The grammar writes the SQL; the connection runs it.
+The builder only collects parts. The grammar writes the SQL; the connection runs it. Every
+method that runs SQL has an async twin named with Async: it builds the same SQL with the same
+code and awaits the connection's async side instead.
 """
 
 from __future__ import annotations
@@ -11,8 +14,9 @@ from __future__ import annotations
 import copy
 import datetime
 import decimal
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Self
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterable, Self
 
+from venomorm.asynchronous import settle
 from venomorm.casts import now as currentTime
 from venomorm.collection import Collection, _get
 from venomorm.exceptions import MultipleRecordsFoundException, QueryException, RecordsNotFoundException
@@ -94,6 +98,8 @@ class Builder:
         this.lock: Any = None
         this.useWriteConnection = False
         this.rowProcessor: Callable[[list[dict]], Any] | None = None
+        # the async twin of rowProcessor: a model query hydrates and eager loads with awaits
+        this.asyncRowProcessor: Callable[[list[dict]], Awaitable[Any]] | None = None
         this.beforeQueryCallbacks: list[Callable[["Builder"], Any]] = []
 
     # Before-query callbacks --------------------------------------------------
@@ -916,12 +922,7 @@ class Builder:
     def sole(this, *columns: Any) -> Any:
         """The one matching record. Raises RecordsNotFoundException for none and
         MultipleRecordsFoundException for more than one, so a broken assumption fails loudly."""
-        results = this.take(2).get(*columns)
-        if len(results) == 0:
-            raise RecordsNotFoundException()
-        if len(results) > 1:
-            raise MultipleRecordsFoundException(len(results))
-        return results[0]
+        return _soleResult(this.take(2).get(*columns))
 
     def find(this, id: Any, *columns: Any) -> Any:
         return this.where("id", "=", id).first(*columns)
@@ -938,17 +939,18 @@ class Builder:
         return _readKey(this.sole(selected), key, column)
 
     def pluck(this, column: str, key: str | None = None) -> Collection:
+        query, columnName, keyName = this._pluckQuery(column, key)
+        rows = this.connection.select(query.toSql(), query.getBindings(), this._readsFromReadSide())
+        return _pluckedCollection(rows, columnName, keyName)
+
+    def _pluckQuery(this, column: str, key: str | None) -> tuple["Builder", str, str | None]:
         selectedColumn, columnName = _selectableColumn(column)
         selected = [selectedColumn]
         keyName = None
         if key:
             selectedKey, keyName = _selectableColumn(key)
             selected.append(selectedKey)
-        query = this.newQuery()._copyFor(this).select(*selected)
-        rows = this.connection.select(query.toSql(), query.getBindings(), this._readsFromReadSide())
-        if keyName is None:
-            return Collection([row[columnName] for row in rows])
-        return Collection({row[keyName]: row[columnName] for row in rows})
+        return this.newQuery()._copyFor(this).select(*selected), columnName, keyName
 
     def implode(this, column: str, glue: str = "") -> str:
         return glue.join(str(value) for value in this.pluck(column))
@@ -956,9 +958,7 @@ class Builder:
     def exists(this) -> bool:
         this.applyBeforeQueryCallbacks()
         row = this.connection.selectOne(this.grammar.compileExists(this), this.getBindings(), this._readsFromReadSide())
-        if not row:
-            return False
-        return bool(next(iter(row.values())))
+        return _existsResult(row)
 
     def doesntExist(this) -> bool:
         return not this.exists()
@@ -982,13 +982,17 @@ class Builder:
         return this._aggregate("min", [column])
 
     def _aggregate(this, function: str, columns: list[str]) -> Any:
+        clone = this._aggregateQuery(function, columns)
+        row = clone.connection.selectOne(clone.toSql(), clone.getBindings(), this._readsFromReadSide())
+        return None if not row else row.get("aggregate")
+
+    def _aggregateQuery(this, function: str, columns: list[str]) -> "Builder":
         this.applyBeforeQueryCallbacks()
         clone = this.cloneWithout(["columns", "orders", "limitValue", "offsetValue"])
         clone.bindings["select"] = []
         clone.bindings["order"] = []
         clone.aggregate = {"function": function, "columns": columns}
-        row = clone.connection.selectOne(clone.toSql(), clone.getBindings(), this._readsFromReadSide())
-        return None if not row else row.get("aggregate")
+        return clone
 
     # Chunking and streaming ---------------------------------------------------
 
@@ -1133,7 +1137,7 @@ class Builder:
     def paginate(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page", page: int | None = None) -> LengthAwarePaginator:
         this.applyBeforeQueryCallbacks()
         page = max(1, int(page or LengthAwarePaginator.resolveCurrentPage(pageName)))
-        total = this.cloneWithout(["columns", "orders", "limitValue", "offsetValue"]).count()
+        total = this._countForPagination().count()
         items = this.forPage(page, perPage).get(*this._paginationColumns(columns)) if total else Collection([])
         return LengthAwarePaginator(items, total, perPage, page, pageName)
 
@@ -1207,6 +1211,9 @@ class Builder:
                 return Expression(original) if "(" in original or isinstance(column, Expression) else original
         return parameter
 
+    def _countForPagination(this) -> "Builder":
+        return this.cloneWithout(["columns", "orders", "limitValue", "offsetValue"])
+
     def _paginationColumns(this, columns: Iterable[str]) -> tuple:
         """As in Laravel, paginate()'s columns apply only when the query selects nothing yet,
         so a select() or withCount() before it is kept."""
@@ -1216,20 +1223,32 @@ class Builder:
     # Writing -------------------------------------------------------------
 
     def insert(this, values: dict | list[dict]) -> bool:
+        compiled = this._insertStatement(values)
+        if compiled is None:
+            return True
+        return this.connection.insert(*compiled)
+
+    def _insertStatement(this, values: dict | list[dict]) -> tuple[str, list[Any]] | None:
         rows = [values] if isinstance(values, dict) else list(values)
         if not rows:
-            return True
+            return None
         columns = list(rows[0].keys())
         rows = [{column: row.get(column) for column in columns} for row in rows]
         bindings = _withoutExpressions(value for row in rows for value in row.values())
-        return this.connection.insert(this.grammar.compileInsert(this, rows), bindings)
+        return this.grammar.compileInsert(this, rows), bindings
 
     def insertOrIgnore(this, values: dict | list[dict]) -> bool:
+        compiled = this._insertOrIgnoreStatement(values)
+        if compiled is None:
+            return True
+        return this.connection.insert(*compiled)
+
+    def _insertOrIgnoreStatement(this, values: dict | list[dict]) -> tuple[str, list[Any]] | None:
         rows = [values] if isinstance(values, dict) else list(values)
         if not rows:
-            return True
+            return None
         bindings = [value for row in rows for value in row.values()]
-        return this.connection.insert(this.grammar.compileInsertOrIgnore(this, rows), bindings)
+        return this.grammar.compileInsertOrIgnore(this, rows), bindings
 
     def insertGetId(this, values: dict, sequence: str | None = None) -> Any:
         sql = this.grammar.compileInsertGetId(this, values, sequence)
@@ -1247,13 +1266,20 @@ class Builder:
         return this.connection.update(this.grammar.compileInsertOrIgnoreUsing(this, list(columns), sql), bindings)
 
     def upsert(this, values: dict | list[dict], uniqueBy: str | list[str], update: list[str] | None = None) -> int:
+        compiled = this._upsertStatement(values, uniqueBy, update)
+        if compiled is None:
+            return 0
+        return this.connection.update(*compiled)
+
+    def _upsertStatement(this, values: dict | list[dict], uniqueBy: str | list[str],
+                         update: list[str] | None) -> tuple[str, list[Any]] | None:
         rows = [values] if isinstance(values, dict) else list(values)
         if not rows:
-            return 0
+            return None
         uniqueBy = [uniqueBy] if isinstance(uniqueBy, str) else list(uniqueBy)
         update = update or [column for column in rows[0] if column not in uniqueBy]
         bindings = [value for row in rows for value in row.values()]
-        return this.connection.update(this.grammar.compileUpsert(this, rows, uniqueBy, update), bindings)
+        return this.grammar.compileUpsert(this, rows, uniqueBy, update), bindings
 
     def update(this, values: dict[str, Any]) -> int:
         """`meta->settings->theme` keys update inside a JSON column; joins are honoured on every driver."""
@@ -1299,15 +1325,316 @@ class Builder:
         return stepped
 
     def delete(this, id: Any = None) -> int:
+        return this.connection.delete(*this._deleteStatement(id))
+
+    def _deleteStatement(this, id: Any = None) -> tuple[str, list[Any]]:
         if id is not None:
             this.where("id", "=", id)
         this.applyBeforeQueryCallbacks()
-        return this.connection.delete(this.grammar.compileDelete(this), this.bindings["join"] + this.bindings["where"])
+        return this.grammar.compileDelete(this), this.bindings["join"] + this.bindings["where"]
 
     def truncate(this) -> None:
         for statement in this.grammar.compileTruncate(this):
             bindings = [str(this.fromTable)] if "sqlite_sequence" in statement else []
             this.connection.statement(statement, bindings)
+
+    # Async ---------------------------------------------------------------------
+    # The same queries, awaited. Each builds its SQL with the code its sync twin uses and sends
+    # it to connection.*Async; only the execution differs.
+
+    async def getAsync(this, *columns: Any) -> Collection:
+        if columns:
+            this.select(*columns)
+        rows = await this.connection.selectAsync(this.toSql(), this.getBindings(), this._readsFromReadSide())
+        return await this._processAsync(rows)
+
+    async def _processAsync(this, rows: list[dict[str, Any]]) -> Any:
+        if this.asyncRowProcessor is not None:
+            return await this.asyncRowProcessor(rows)
+        return this._process(rows)
+
+    async def firstAsync(this, *columns: Any) -> Any:
+        results = await this.take(1).getAsync(*columns)
+        return results[0] if results else None
+
+    async def firstOrFailAsync(this, *columns: Any) -> Any:
+        result = await this.firstAsync(*columns)
+        if result is None:
+            raise QueryException("No record found for the query.", this.toSql(), this.getBindings())
+        return result
+
+    async def soleAsync(this, *columns: Any) -> Any:
+        return _soleResult(await this.take(2).getAsync(*columns))
+
+    async def findAsync(this, id: Any, *columns: Any) -> Any:
+        return await this.where("id", "=", id).firstAsync(*columns)
+
+    async def valueAsync(this, column: str) -> Any:
+        selected, key = _selectableColumn(column)
+        row = await this.firstAsync(selected)
+        if row is None:
+            return None
+        return _readKey(row, key, column)
+
+    async def soleValueAsync(this, column: str) -> Any:
+        selected, key = _selectableColumn(column)
+        return _readKey(await this.soleAsync(selected), key, column)
+
+    async def pluckAsync(this, column: str, key: str | None = None) -> Collection:
+        query, columnName, keyName = this._pluckQuery(column, key)
+        rows = await this.connection.selectAsync(query.toSql(), query.getBindings(), this._readsFromReadSide())
+        return _pluckedCollection(rows, columnName, keyName)
+
+    async def existsAsync(this) -> bool:
+        this.applyBeforeQueryCallbacks()
+        row = await this.connection.selectOneAsync(this.grammar.compileExists(this), this.getBindings(),
+                                                   this._readsFromReadSide())
+        return _existsResult(row)
+
+    async def doesntExistAsync(this) -> bool:
+        return not await this.existsAsync()
+
+    async def countAsync(this, column: str = "*") -> int:
+        return int(await this._aggregateAsync("count", [column]) or 0)
+
+    async def sumAsync(this, column: str) -> Any:
+        return await this._aggregateAsync("sum", [column]) or 0
+
+    async def avgAsync(this, column: str) -> Any:
+        return await this._aggregateAsync("avg", [column])
+
+    async def averageAsync(this, column: str) -> Any:
+        return await this.avgAsync(column)
+
+    async def maxAsync(this, column: str) -> Any:
+        return await this._aggregateAsync("max", [column])
+
+    async def minAsync(this, column: str) -> Any:
+        return await this._aggregateAsync("min", [column])
+
+    async def _aggregateAsync(this, function: str, columns: list[str]) -> Any:
+        clone = this._aggregateQuery(function, columns)
+        row = await clone.connection.selectOneAsync(clone.toSql(), clone.getBindings(), this._readsFromReadSide())
+        return None if not row else row.get("aggregate")
+
+    async def chunkAsync(this, size: int, callback: Callable[..., Any]) -> bool:
+        """callback(results, page) per page of `size`, awaited when it is async; return False to stop."""
+        this.applyBeforeQueryCallbacks()
+        invoke = adaptCallback(callback, 2)
+        page = 1
+        while True:
+            results = await this.clone().forPage(page, size).getAsync()
+            if not results:
+                break
+            if await settle(invoke(results, page)) is False:
+                return False
+            if len(results) < size:
+                break
+            page += 1
+        return True
+
+    async def eachAsync(this, callback: Callable[..., Any], size: int = 1000) -> bool:
+        invoke = adaptCallback(callback, 2)
+
+        async def onChunk(results: Collection, page: int) -> Any:
+            for index, item in enumerate(results):
+                if await settle(invoke(item, (page - 1) * size + index)) is False:
+                    return False
+            return None
+        return await this.chunkAsync(size, onChunk)
+
+    async def chunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
+                             alias: str | None = None) -> bool:
+        """chunkById, awaited: pages by `column > last id`, so rows updated meanwhile never shift a page."""
+        this.applyBeforeQueryCallbacks()
+        invoke = adaptCallback(callback, 2)
+        page = 1
+        async for results in this._pagesById(count, column, alias, False, "chunkById"):
+            if await settle(invoke(results, page)) is False:
+                return False
+            page += 1
+        return True
+
+    async def eachByIdAsync(this, callback: Callable[..., Any], count: int = 1000, column: str = "id",
+                            alias: str | None = None) -> bool:
+        invoke = adaptCallback(callback, 2)
+
+        async def onChunk(results: Collection, page: int) -> Any:
+            for index, item in enumerate(results):
+                if await settle(invoke(item, (page - 1) * count + index)) is False:
+                    return False
+            return None
+        return await this.chunkByIdAsync(count, onChunk, column, alias)
+
+    async def _pagesById(this, count: int, column: str, alias: str | None, descending: bool,
+                         operation: str) -> AsyncIterator[Collection]:
+        alias = alias or _aliasOf(column)
+        lastId = None
+        while True:
+            clone = this.clone()
+            if descending:
+                clone.forPageBeforeId(count, lastId, column)
+            else:
+                clone.forPageAfterId(count, lastId, column)
+            results = await clone.getAsync()
+            if len(results) == 0:
+                return
+            yield results
+            # chunkById reads the last key before it looks at the page size, lazyById after: as the sync twins do
+            if operation == "lazyById" and len(results) < count:
+                return
+            lastId = _readKey(results[-1], alias)
+            if lastId is None:
+                raise QueryException(f"The {operation} operation was aborted because the [{alias}] column is not present in the query result.")
+            if len(results) != count:
+                return
+
+    def lazyAsync(this, chunkSize: int = 1000) -> AsyncIterator[Any]:
+        """`async for row in query.lazyAsync()`: `chunkSize` rows per query by offset. Needs an orderBy."""
+        if chunkSize < 1:
+            raise ValueError("The chunk size should be at least 1")
+        this.applyBeforeQueryCallbacks()
+        this._enforceOrderBy()
+        query = this.clone()
+
+        async def rows() -> AsyncIterator[Any]:
+            page = 1
+            while True:
+                results = await query.clone().forPage(page, chunkSize).getAsync()
+                for row in results:
+                    yield row
+                if len(results) < chunkSize:
+                    return
+                page += 1
+        return rows()
+
+    def lazyByIdAsync(this, chunkSize: int = 1000, column: str = "id", alias: str | None = None) -> AsyncIterator[Any]:
+        """`async for row in query.lazyByIdAsync()`: pages by id, safe for updating the rows while walking them."""
+        return this._lazyByIdAsync(chunkSize, column, alias, False)
+
+    def lazyByIdDescAsync(this, chunkSize: int = 1000, column: str = "id", alias: str | None = None) -> AsyncIterator[Any]:
+        return this._lazyByIdAsync(chunkSize, column, alias, True)
+
+    def _lazyByIdAsync(this, chunkSize: int, column: str, alias: str | None, descending: bool) -> AsyncIterator[Any]:
+        if chunkSize < 1:
+            raise ValueError("The chunk size should be at least 1")
+        this.applyBeforeQueryCallbacks()
+        query = this.clone()
+
+        async def rows() -> AsyncIterator[Any]:
+            async for results in query._pagesById(chunkSize, column, alias, descending, "lazyById"):
+                for row in results:
+                    yield row
+        return rows()
+
+    def cursorAsync(this) -> AsyncIterator[Any]:
+        """`async for row in query.cursorAsync()`: one query, rows read one at a time. With a row
+        processor (model queries) each row is hydrated on its own, so nothing is eager loaded."""
+        sql = this.toSql()
+        bindings = this.getBindings()
+        connection = this.connection
+        processor = this.asyncRowProcessor
+        readSide = this._readsFromReadSide()
+        plainProcessor = this.rowProcessor
+
+        async def rows() -> AsyncIterator[Any]:
+            async for row in connection.cursorAsync(sql, bindings, useReadPdo=readSide):
+                if processor is not None:
+                    yield (await processor([row]))[0]
+                elif plainProcessor is not None:
+                    yield plainProcessor([row])[0]
+                else:
+                    yield row
+        return rows()
+
+    async def paginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",
+                            page: int | None = None) -> LengthAwarePaginator:
+        this.applyBeforeQueryCallbacks()
+        page = max(1, int(page or LengthAwarePaginator.resolveCurrentPage(pageName)))
+        total = await this._countForPagination().countAsync()
+        items = await this.forPage(page, perPage).getAsync(*this._paginationColumns(columns)) if total else Collection([])
+        return LengthAwarePaginator(items, total, perPage, page, pageName)
+
+    async def simplePaginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",
+                                  page: int | None = None) -> Paginator:
+        this.applyBeforeQueryCallbacks()
+        page = max(1, int(page or Paginator.resolveCurrentPage(pageName)))
+        items = await this.forPage(page, perPage + 1).getAsync(*this._paginationColumns(columns))
+        return Paginator(items, perPage, page, pageName)
+
+    async def cursorPaginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), cursorName: str = "cursor",
+                                  cursor: Cursor | str | None = None) -> CursorPaginator:
+        this.applyBeforeQueryCallbacks()
+        if not isinstance(cursor, Cursor):
+            cursor = Cursor.fromEncoded(cursor) if isinstance(cursor, str) else CursorPaginator.resolveCurrentCursor(cursorName)
+        query = this.clone()
+        orders = query._ensureOrderForCursorPagination(cursor is not None and cursor.pointsToPreviousItems())
+        if cursor is not None:
+            query._addCursorConditions(query, None, None, 0, cursor, orders)
+        query.limit(perPage + 1)
+        items = await query.getAsync(*query._paginationColumns(columns))
+        return CursorPaginator(items, perPage, cursor, cursorName, [order["column"] for order in orders],
+                               Paginator.resolveCurrentPath())
+
+    async def insertAsync(this, values: dict | list[dict]) -> bool:
+        compiled = this._insertStatement(values)
+        if compiled is None:
+            return True
+        return await this.connection.insertAsync(*compiled)
+
+    async def insertOrIgnoreAsync(this, values: dict | list[dict]) -> bool:
+        compiled = this._insertOrIgnoreStatement(values)
+        if compiled is None:
+            return True
+        return await this.connection.insertAsync(*compiled)
+
+    async def insertGetIdAsync(this, values: dict, sequence: str | None = None) -> Any:
+        sql = this.grammar.compileInsertGetId(this, values, sequence)
+        return await this.connection.insertGetIdAsync(sql, _withoutExpressions(values.values()), sequence)
+
+    async def insertUsingAsync(this, columns: list[str], query: Any) -> int:
+        this.applyBeforeQueryCallbacks()
+        sql, bindings = this._createSub(query)
+        return await this.connection.updateAsync(this.grammar.compileInsertUsing(this, list(columns), sql), bindings)
+
+    async def upsertAsync(this, values: dict | list[dict], uniqueBy: str | list[str], update: list[str] | None = None) -> int:
+        compiled = this._upsertStatement(values, uniqueBy, update)
+        if compiled is None:
+            return 0
+        return await this.connection.updateAsync(*compiled)
+
+    async def updateAsync(this, values: dict[str, Any]) -> int:
+        this.applyBeforeQueryCallbacks()
+        sql, bindings = this.grammar.compileUpdateWithBindings(this, values)
+        return await this.connection.updateAsync(sql, bindings)
+
+    async def updateOrInsertAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> bool:
+        values = values or {}
+        if not await this.clone().where(attributes).existsAsync():
+            return await this.insertAsync({**attributes, **values})
+        if values:
+            await this.where(attributes).updateAsync(values)
+        return True
+
+    async def incrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await this.incrementEachAsync({column: amount}, extra)
+
+    async def decrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await this.decrementEachAsync({column: amount}, extra)
+
+    async def incrementEachAsync(this, columns: dict[str, int | float], extra: dict | None = None) -> int:
+        return await this.updateAsync({**this._stepColumns(columns, "+"), **(extra or {})})
+
+    async def decrementEachAsync(this, columns: dict[str, int | float], extra: dict | None = None) -> int:
+        return await this.updateAsync({**this._stepColumns(columns, "-"), **(extra or {})})
+
+    async def deleteAsync(this, id: Any = None) -> int:
+        return await this.connection.deleteAsync(*this._deleteStatement(id))
+
+    async def truncateAsync(this) -> None:
+        for statement in this.grammar.compileTruncate(this):
+            bindings = [str(this.fromTable)] if "sqlite_sequence" in statement else []
+            await this.connection.statementAsync(statement, bindings)
 
     # Copies --------------------------------------------------------------
 
@@ -1356,6 +1683,26 @@ class Builder:
 
     def __repr__(this) -> str:
         return f"<Builder {this.toSql()} {this.getBindings()}>"
+
+
+def _soleResult(results: Any) -> Any:
+    if len(results) == 0:
+        raise RecordsNotFoundException()
+    if len(results) > 1:
+        raise MultipleRecordsFoundException(len(results))
+    return results[0]
+
+
+def _pluckedCollection(rows: list[dict[str, Any]], columnName: str, keyName: str | None) -> Collection:
+    if keyName is None:
+        return Collection([row[columnName] for row in rows])
+    return Collection({row[keyName]: row[columnName] for row in rows})
+
+
+def _existsResult(row: dict[str, Any] | None) -> bool:
+    if not row:
+        return False
+    return bool(next(iter(row.values())))
 
 
 def _withoutExpressions(values: Iterable[Any]) -> list[Any]:

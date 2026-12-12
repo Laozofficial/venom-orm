@@ -173,6 +173,7 @@ def bridgeModelEvents() -> None:
     from venom.events import Event
 
     original = Model._fireEvent
+    originalAsync = Model._fireEventAsync
 
     def fireEvent(this: Any, eventKind: str) -> Any:
         from venomorm.model import _eventsMuted
@@ -182,6 +183,20 @@ def bridgeModelEvents() -> None:
         result = original(this, eventKind)
         if result is False:
             return False
+        return dispatchToApp(this, eventKind, result)
+
+    async def fireEventAsync(this: Any, eventKind: str) -> Any:
+        """The async save path reaches the app's dispatcher too, after the model's own listeners."""
+        from venomorm.model import _eventsMuted
+
+        if _eventsMuted.get():
+            return True
+        result = await originalAsync(this, eventKind)
+        if result is False:
+            return False
+        return dispatchToApp(this, eventKind, result)
+
+    def dispatchToApp(this: Any, eventKind: str, result: Any) -> Any:
         modelClass = type(this)
         # Read from the class dictionaries: an unknown attribute on a model class starts a query
         declared = next((base.__dict__["dispatchesEvents"] for base in modelClass.__mro__ if "dispatchesEvents" in base.__dict__), None)
@@ -194,6 +209,7 @@ def bridgeModelEvents() -> None:
         return result
 
     Model._fireEvent = fireEvent
+    Model._fireEventAsync = fireEventAsync
     _modelEventsBridged = True
 
 
