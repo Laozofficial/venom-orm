@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import random
-from typing import Any, Callable, Iterable, TypeVar
+from typing import Any, Callable, Iterable, SupportsIndex, TypeVar, overload
 
 
 def _get(item: Any, key: str, default: Any = None) -> Any:
@@ -22,6 +22,7 @@ def _get(item: Any, key: str, default: Any = None) -> Any:
 
 
 T = TypeVar("T")
+Default = TypeVar("Default")
 
 
 class Collection(list[T]):
@@ -46,18 +47,30 @@ class Collection(list[T]):
             return dict(zip(this._keys, this))
         return list(this)
 
+    @overload
+    def first(this, callback: Callable[[Any], bool] | None = None) -> T | None: ...
+    @overload
+    def first(this, callback: Callable[[Any], bool] | None, default: Default) -> T | Default: ...
     def first(this, callback: Callable[[Any], bool] | None = None, default: Any = None) -> Any:
         for item in this:
             if callback is None or callback(item):
                 return item
         return default
 
+    @overload
+    def last(this, callback: Callable[[Any], bool] | None = None) -> T | None: ...
+    @overload
+    def last(this, callback: Callable[[Any], bool] | None, default: Default) -> T | Default: ...
     def last(this, callback: Callable[[Any], bool] | None = None, default: Any = None) -> Any:
         for item in reversed(this):
             if callback is None or callback(item):
                 return item
         return default
 
+    @overload
+    def __getitem__(this, key: slice) -> list[T]: ...
+    @overload
+    def __getitem__(this, key: SupportsIndex | str) -> T: ...
     def __getitem__(this, key: Any) -> Any:
         """A keyed collection (from keyBy, groupBy or a dict) indexes by key; a plain one by position."""
         if this._keys is not None and not isinstance(key, slice):
@@ -97,10 +110,10 @@ class Collection(list[T]):
             return random.choice(this) if this else None
         return Collection(random.sample(list(this), min(number, len(this))))
 
-    def take(this, limit: int) -> "Collection":
+    def take(this, limit: int) -> "Collection[T]":
         return Collection(this[:limit] if limit >= 0 else this[limit:])
 
-    def skip(this, count: int) -> "Collection":
+    def skip(this, count: int) -> "Collection[T]":
         return Collection(this[count:])
 
     def chunk(this, size: int) -> "Collection":
@@ -120,21 +133,21 @@ class Collection(list[T]):
     def flatMap(this, callback: Callable[[Any], Iterable[Any]]) -> "Collection":
         return Collection([inner for item in this for inner in callback(item)])
 
-    def each(this, callback: Callable[[Any], Any]) -> "Collection":
+    def each(this, callback: Callable[[Any], Any]) -> "Collection[T]":
         for item in this:
             if callback(item) is False:
                 break
         return this
 
-    def filter(this, callback: Callable[[Any], bool] | None = None) -> "Collection":
+    def filter(this, callback: Callable[[Any], bool] | None = None) -> "Collection[T]":
         if callback is None:
             return Collection([item for item in this if item])
         return Collection([item for item in this if callback(item)])
 
-    def reject(this, callback: Callable[[Any], bool]) -> "Collection":
+    def reject(this, callback: Callable[[Any], bool]) -> "Collection[T]":
         return Collection([item for item in this if not callback(item)])
 
-    def where(this, key: str, operator: Any = None, value: Any = None) -> "Collection":
+    def where(this, key: str, operator: Any = None, value: Any = None) -> "Collection[T]":
         if value is None and operator is not None and not isinstance(operator, str):
             operator, value = "=", operator
         elif value is None and operator is not None and operator not in ("=", "!=", "<>", ">", ">=", "<", "<="):
@@ -147,18 +160,18 @@ class Collection(list[T]):
         check = checks.get(operator or "=", checks["="])
         return Collection([item for item in this if check(_get(item, key))])
 
-    def whereIn(this, key: str, values: Iterable[Any]) -> "Collection":
+    def whereIn(this, key: str, values: Iterable[Any]) -> "Collection[T]":
         allowed = set(values)
         return Collection([item for item in this if _get(item, key) in allowed])
 
-    def whereNotIn(this, key: str, values: Iterable[Any]) -> "Collection":
+    def whereNotIn(this, key: str, values: Iterable[Any]) -> "Collection[T]":
         blocked = set(values)
         return Collection([item for item in this if _get(item, key) not in blocked])
 
-    def whereNull(this, key: str) -> "Collection":
+    def whereNull(this, key: str) -> "Collection[T]":
         return Collection([item for item in this if _get(item, key) is None])
 
-    def whereNotNull(this, key: str) -> "Collection":
+    def whereNotNull(this, key: str) -> "Collection[T]":
         return Collection([item for item in this if _get(item, key) is not None])
 
     def pluck(this, value: str, key: str | None = None) -> "Collection":
@@ -179,17 +192,17 @@ class Collection(list[T]):
             groups.setdefault(groupKey, Collection()).append(item)
         return Collection(groups)
 
-    def sortBy(this, key: str | Callable[[Any], Any], descending: bool = False) -> "Collection":
+    def sortBy(this, key: str | Callable[[Any], Any], descending: bool = False) -> "Collection[T]":
         keyFunction = key if callable(key) else (lambda item: _get(item, key))
         return Collection(sorted(this, key=keyFunction, reverse=descending))
 
-    def sortByDesc(this, key: str | Callable[[Any], Any]) -> "Collection":
+    def sortByDesc(this, key: str | Callable[[Any], Any]) -> "Collection[T]":
         return this.sortBy(key, descending=True)
 
-    def reverse(this) -> "Collection":  # type: ignore[override]
+    def reverse(this) -> "Collection[T]":  # type: ignore[override]
         return Collection(list(reversed(this)))
 
-    def unique(this, key: str | None = None) -> "Collection":
+    def unique(this, key: str | None = None) -> "Collection[T]":
         seen = set()
         kept = []
         for item in this:
@@ -202,7 +215,7 @@ class Collection(list[T]):
             kept.append(item)
         return Collection(kept)
 
-    def values(this) -> "Collection":
+    def values(this) -> "Collection[T]":
         return Collection(list(this))
 
     def keys(this) -> "Collection":
@@ -214,11 +227,11 @@ class Collection(list[T]):
     def concat(this, other: Iterable[Any]) -> "Collection":
         return this.merge(other)
 
-    def push(this, item: Any) -> "Collection":
+    def push(this, item: Any) -> "Collection[T]":
         this.append(item)
         return this
 
-    def prepend(this, item: Any) -> "Collection":
+    def prepend(this, item: Any) -> "Collection[T]":
         this.insert(0, item)
         return this
 
@@ -283,7 +296,7 @@ class Collection(list[T]):
             return glue.join(str(item) for item in this)
         return glue.join(str(_get(item, key)) for item in this)
 
-    def partition(this, callback: Callable[[Any], bool]) -> tuple["Collection", "Collection"]:
+    def partition(this, callback: Callable[[Any], bool]) -> tuple["Collection[T]", "Collection[T]"]:
         passed = Collection([item for item in this if callback(item)])
         failed = Collection([item for item in this if not callback(item)])
         return passed, failed
@@ -305,14 +318,14 @@ class Collection(list[T]):
                 return type(item)
         return None
 
-    def load(this, *relations: Any) -> "Collection":
+    def load(this, *relations: Any) -> "Collection[T]":
         """Eager load relations on models already fetched: posts.load('author', 'comments')."""
         modelClass = this._modelClass()
         if modelClass is not None and relations:
             modelClass.query().with_(*relations).eagerLoadRelations(this)
         return this
 
-    def loadMissing(this, *relations: Any) -> "Collection":
+    def loadMissing(this, *relations: Any) -> "Collection[T]":
         """load() only the relations some model in the collection has not loaded yet."""
         missing = []
         for relation in relations:
@@ -321,7 +334,7 @@ class Collection(list[T]):
                 missing.append(relation)
         return this.load(*missing) if missing else this
 
-    def loadAggregate(this, relations: Any, column: str, function: str) -> "Collection":
+    def loadAggregate(this, relations: Any, column: str, function: str) -> "Collection[T]":
         """One query for every model: posts.loadSum('comments', 'votes') fills comments_sum_votes."""
         modelClass = this._modelClass()
         if modelClass is None:
@@ -344,29 +357,29 @@ class Collection(list[T]):
                 item.original[alias] = value
         return this
 
-    def loadCount(this, *relations: Any) -> "Collection":
+    def loadCount(this, *relations: Any) -> "Collection[T]":
         for relation in relations:
             this.loadAggregate(relation, "*", "count")
         return this
 
-    def loadSum(this, relations: Any, column: str) -> "Collection":
+    def loadSum(this, relations: Any, column: str) -> "Collection[T]":
         return this.loadAggregate(relations, column, "sum")
 
-    def loadAvg(this, relations: Any, column: str) -> "Collection":
+    def loadAvg(this, relations: Any, column: str) -> "Collection[T]":
         return this.loadAggregate(relations, column, "avg")
 
-    def loadMin(this, relations: Any, column: str) -> "Collection":
+    def loadMin(this, relations: Any, column: str) -> "Collection[T]":
         return this.loadAggregate(relations, column, "min")
 
-    def loadMax(this, relations: Any, column: str) -> "Collection":
+    def loadMax(this, relations: Any, column: str) -> "Collection[T]":
         return this.loadAggregate(relations, column, "max")
 
-    def loadExists(this, *relations: Any) -> "Collection":
+    def loadExists(this, *relations: Any) -> "Collection[T]":
         for relation in relations:
             this.loadAggregate(relation, "*", "exists")
         return this
 
-    def loadMorph(this, relation: str, relations: dict) -> "Collection":
+    def loadMorph(this, relation: str, relations: dict) -> "Collection[T]":
         """For a morphTo: load different relations per related type.
         activities.loadMorph('subject', {Post: ['author'], Video: ['channel']})"""
         groups: dict[Any, list] = {}
@@ -394,7 +407,7 @@ class Collection(list[T]):
                 return item
         return default
 
-    def fresh(this, *relations: Any) -> "Collection":
+    def fresh(this, *relations: Any) -> "Collection[T]":
         """The same models read again from the database, in the same order; deleted ones drop out."""
         modelClass = this._modelClass()
         if modelClass is None:
@@ -414,12 +427,12 @@ class Collection(list[T]):
         keyName = modelClass().getKeyName()
         return modelClass.query().whereIn(f"{modelClass.getTable()}.{keyName}", this.modelKeys())
 
-    def except_(this, keys: Iterable[Any]) -> "Collection":
+    def except_(this, keys: Iterable[Any]) -> "Collection[T]":
         """Every model except those with these primary keys."""
         unwanted = {key.getKey() if hasattr(key, "getKey") else key for key in keys}
         return Collection([item for item in this if item.getKey() not in unwanted])
 
-    def diff(this, items: Iterable[Any]) -> "Collection":
+    def diff(this, items: Iterable[Any]) -> "Collection[T]":
         """Items not in `items`; models compare by key, everything else by value."""
         others = list(items)
         if this._modelClass() is not None:
@@ -427,24 +440,24 @@ class Collection(list[T]):
             return Collection([item for item in this if item.getKey() not in otherKeys])
         return Collection([item for item in this if item not in others])
 
-    def intersect(this, items: Iterable[Any]) -> "Collection":
+    def intersect(this, items: Iterable[Any]) -> "Collection[T]":
         others = list(items)
         if this._modelClass() is not None:
             otherKeys = {item.getKey() for item in others}
             return Collection([item for item in this if item.getKey() in otherKeys])
         return Collection([item for item in this if item in others])
 
-    def makeHidden(this, *attributes: Any) -> "Collection":
+    def makeHidden(this, *attributes: Any) -> "Collection[T]":
         for item in this:
             item.makeHidden(*attributes)
         return this
 
-    def makeVisible(this, *attributes: Any) -> "Collection":
+    def makeVisible(this, *attributes: Any) -> "Collection[T]":
         for item in this:
             item.makeVisible(*attributes)
         return this
 
-    def appendAttributes(this, *attributes: Any) -> "Collection":
+    def appendAttributes(this, *attributes: Any) -> "Collection[T]":
         """Laravel's Eloquent Collection append(): add accessors to every model's serialised output.
         Named appendAttributes so list.append keeps its meaning."""
         for item in this:

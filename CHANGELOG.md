@@ -11,6 +11,17 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-12
+
+### Added
+
+- Typed query chains. The builder, the relations, the paginators and `Collection` are generic in the model, and the package ships `py.typed`: `User.where(...).first()` is `User | None`, `.get()` is `Collection[User]`, `findOrFail` is `User`, `paginate()` is `LengthAwarePaginator[User]`, and `user.posts().where(...).first()` is `Post | None`. Nothing changes at runtime.
+- A model boots its mixins: `boot{MixinName}` is called on each mixin when the model boots, as Laravel boots a trait. Venom's model broadcasting is built on it.
+
+### Fixed
+
+- A model with a loaded relationship can be pickled, so it can be handed to a queued job.
+
 ## [0.0.9] - 2026-12-12
 
 ### Changed

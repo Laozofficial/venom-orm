@@ -187,6 +187,19 @@ def test_reading_the_property_loads_and_calling_it_gives_the_query(shop):
     assert ada.publisher.name == "Cassava"
 
 
+def test_a_model_with_loaded_relationships_can_be_pickled(shop):
+    import pickle
+
+    ada = Author.find(shop["ada"].id)
+    assert ada.publisher.name == "Cassava" and len(ada.books) == 2
+    copy = pickle.loads(pickle.dumps(ada))
+    assert copy.name == "Ada" and copy.exists
+    assert copy.publisher.name == "Cassava"
+    assert [book.title for book in copy.books] == ["First", "Second"]
+    # the original still knows where its values came from
+    assert ada.books().count() == 2
+
+
 def test_belongs_to_takes_its_key_from_the_method_name_or_the_argument(shop):
     book = Book.find(shop["first"].id)
     assert book.writer.name == "Ada"

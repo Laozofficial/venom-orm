@@ -77,6 +77,35 @@ def test_booted_runs_once_and_registers_events(shop):
     assert Product.seen == [("creating", "Kettle"), ("creating", "Lamp"), ("creating", "Named")]
 
 
+class Audited:
+    """A mixin with a boot method, as a Laravel trait has bootAudited()."""
+
+    trail: list = []
+
+    @classmethod
+    def bootAudited(cls):
+        cls.created(lambda model: Audited.trail.append((cls.__name__, model.name)))
+
+
+class Branch(Model, Audited):
+    table = "shops"
+    fillable = ["name"]
+
+
+class Depot(Model, Audited):
+    table = "shops"
+    fillable = ["name"]
+
+
+def test_a_mixin_boots_once_for_each_model_that_uses_it(shop):
+    Audited.trail.clear()
+    Branch.create({"name": "North"})
+    Branch.create({"name": "South"})
+    Depot.create({"name": "East"})
+    Shop.create({"name": "Plain"})
+    assert Audited.trail == [("Branch", "North"), ("Branch", "South"), ("Depot", "East")]
+
+
 def test_without_events_and_quietly(shop):
     Product.seen.clear()
     Model.withoutEvents(lambda: Product.create({"name": "Silent", "stock": 1}))
