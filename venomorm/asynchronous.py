@@ -68,25 +68,25 @@ def inAsyncCode() -> bool:
 
 
 def numberedPlaceholders(sql: str) -> str:
-    """`?` becomes `$1`, `$2`, ... in order, as asyncpg wants them. A `?` inside a quoted string
-    or a quoted name is text, not a placeholder, and stays as it is."""
+    """psycopg's `%s` placeholders as asyncpg's `$1`, `$2`, ... in order, and `%%` back to `%`.
+    It takes the SQL the sync side would send psycopg (the grammar's text after its
+    placeholders()), so both sides read every placeholder and every percent sign the same way."""
     converted: list[str] = []
     number = 0
-    quote: str | None = None
-    for character in sql:
-        if quote is not None:
-            converted.append(character)
-            if character == quote:
-                quote = None
-            continue
-        if character in ("'", '"'):
-            quote = character
-            converted.append(character)
-        elif character == "?":
+    index = 0
+    while index < len(sql):
+        character = sql[index]
+        following = sql[index + 1] if index + 1 < len(sql) else ""
+        if character == "%" and following == "s":
             number += 1
             converted.append(f"${number}")
+            index += 2
+        elif character == "%" and following == "%":
+            converted.append("%")
+            index += 2
         else:
             converted.append(character)
+            index += 1
     return "".join(converted)
 
 
@@ -243,7 +243,7 @@ class PostgresDriver(AsyncDriver):
         return asyncpg
 
     def statement(this, sql: str) -> str:
-        return numberedPlaceholders(sql)
+        return numberedPlaceholders(this.connection.grammar.placeholders(sql))
 
     async def connect(this, config: dict[str, Any]) -> Any:
         asyncpg = this._module()
@@ -529,7 +529,7 @@ class AsyncPool:
     async def acquire(this) -> Any:
         this._bindToRunningLoop()
         if this.size == 0 and this.minimum > 1:
-            await this._openUpTo(this.minimum - 1)
+            await this._openUpTo(this.minimum)       # the first use opens `min` connections
         while True:
             if this.idle:
                 return this.idle.pop()

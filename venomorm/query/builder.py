@@ -11,6 +11,7 @@ code and awaits the connection's async side instead.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
 import decimal
@@ -1538,13 +1539,15 @@ class Builder:
         plainProcessor = this.rowProcessor
 
         async def rows() -> AsyncIterator[Any]:
-            async for row in connection.cursorAsync(sql, bindings, useReadPdo=readSide):
-                if processor is not None:
-                    yield (await processor([row]))[0]
-                elif plainProcessor is not None:
-                    yield plainProcessor([row])[0]
-                else:
-                    yield row
+            # aclosing: when the caller stops early, the connection goes back to the pool at once
+            async with contextlib.aclosing(connection.cursorAsync(sql, bindings, useReadPdo=readSide)) as found:
+                async for row in found:
+                    if processor is not None:
+                        yield (await processor([row]))[0]
+                    elif plainProcessor is not None:
+                        yield plainProcessor([row])[0]
+                    else:
+                        yield row
         return rows()
 
     async def paginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",

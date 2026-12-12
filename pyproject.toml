@@ -33,6 +33,13 @@ pgsql = ["psycopg[binary]>=3.1"]
 postgres = ["psycopg[binary]>=3.1"]
 sqlsrv = ["pymssql>=2.3"]
 all = ["pymysql>=1.1", "psycopg[binary]>=3.1", "pymssql>=2.3"]
+# Async drivers for the *Async methods (await User.where(...).getAsync()). `venom install:async`
+# installs the one your database needs; SQL Server needs none, its async queries run on a thread.
+async-sqlite = ["aiosqlite>=0.20"]
+async-pgsql = ["asyncpg>=0.29"]
+async-mysql = ["aiomysql>=0.2"]
+async-mariadb = ["aiomysql>=0.2"]
+async = ["aiosqlite>=0.20", "asyncpg>=0.29", "aiomysql>=0.2"]
 # Faker for richer fake() data; without it a small built-in generator answers the same names
 faker = ["faker>=24"]
 # The Venom bridge (venomorm.venom): installed with venom, it is discovered on its own
