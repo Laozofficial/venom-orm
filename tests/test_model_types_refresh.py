@@ -77,3 +77,21 @@ def test_the_provider_refreshes_only_under_the_development_server(project, monke
     monkeypatch.setenv("VENOM_DEV_SERVER", "1")
     provider.boot()
     assert modelTypesAreStale(project) is False
+
+
+def test_the_logged_in_users_type_is_written_from_the_auth_config(project):
+    from venom_auth.manager import manager
+
+    before = manager.config
+    try:
+        manager.configure({"providers": {"users": {"driver": "model", "model": "app.Models.Archive"}}})
+        writeModelTypes(project)
+        stub = (project / STUB_FOLDER / "venom_types.pyi").read_text(encoding="utf-8")
+        assert stub.splitlines()[-3:] == ["from app.Models.Archive import Archive", "", "CurrentUser = Archive"]
+        # a provider without a model, such as the array provider, names no type
+        manager.configure({"providers": {"users": {"driver": "array", "users": []}}})
+        writeModelTypes(project)
+        assert not (project / STUB_FOLDER / "venom_types.pyi").exists()
+        assert (project / STUB_FOLDER / "app" / "Models" / "Archive.pyi").is_file()
+    finally:
+        manager.configure(before)

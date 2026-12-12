@@ -12,7 +12,7 @@ import datetime
 import decimal
 import json
 import math
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Generic, Iterable, Iterator, Self, TypeVar
 from urllib.parse import urlencode
 
 from venomorm.collection import Collection
@@ -21,18 +21,21 @@ _pageResolver: Callable[[str], Any] | None = None
 _pathResolver: Callable[[], str] | None = None
 _queryStringResolver: Callable[[], dict[str, Any]] | None = None
 
+ItemT = TypeVar("ItemT")
 
-class Paginator:
-    """Simple pagination: knows whether there is a next page, not how many pages exist."""
 
-    def __init__(this, items: Collection, perPage: int, currentPage: int = 1, pageName: str = "page", path: str | None = None) -> None:
+class Paginator(Generic[ItemT]):
+    """Simple pagination: knows whether there is a next page, not how many pages exist.
+    Paginator[Post] is a page of posts, for type hints."""
+
+    def __init__(this, items: Iterable[ItemT], perPage: int, currentPage: int = 1, pageName: str = "page", path: str | None = None) -> None:
         this.perPage = int(perPage)
         this.currentPage_ = max(1, int(currentPage))
         this.pageName = pageName
         this.path = path if path is not None else Paginator.resolveCurrentPath()
         this.query: dict[str, Any] = {}
         this.hasMorePages_ = len(items) > this.perPage
-        this.items = Collection(list(items)[: this.perPage])
+        this.items: Collection[ItemT] = Collection(list(items)[: this.perPage])
 
     # Resolvers, as Laravel has them: a framework tells the paginator which page and path the request is on.
 
@@ -70,18 +73,18 @@ class Paginator:
     def resolveQueryString() -> dict[str, Any]:
         return dict(_queryStringResolver()) if _queryStringResolver is not None else {}
 
-    def withQueryString(this) -> "Paginator":
+    def withQueryString(this) -> Self:
         """Keep the request's other query parameters in every page link."""
         this.query.update({key: value for key, value in Paginator.resolveQueryString().items() if key != this.pageName})
         return this
 
-    def __iter__(this) -> Iterator[Any]:
+    def __iter__(this) -> Iterator[ItemT]:
         return iter(this.items)
 
     def __len__(this) -> int:
         return len(this.items)
 
-    def __getitem__(this, index: int) -> Any:
+    def __getitem__(this, index: int) -> ItemT:
         return this.items[index]
 
     def count(this) -> int:
@@ -112,11 +115,11 @@ class Paginator:
         first = this.firstItem()
         return None if first is None else first + len(this.items) - 1
 
-    def withPath(this, path: str) -> "Paginator":
+    def withPath(this, path: str) -> Self:
         this.path = path
         return this
 
-    def appends(this, key: str | dict, value: Any = None) -> "Paginator":
+    def appends(this, key: str | dict, value: Any = None) -> Self:
         if isinstance(key, dict):
             this.query.update(key)
         else:
@@ -135,7 +138,7 @@ class Paginator:
     def nextPageUrl(this) -> str | None:
         return this.url(this.currentPage_ + 1) if this.hasMorePages() else None
 
-    def getCollection(this) -> Collection:
+    def getCollection(this) -> Collection[ItemT]:
         return this.items
 
     def through(this, callback) -> "Paginator":
@@ -166,8 +169,8 @@ class Paginator:
         return JSONResponse(this.toDict())
 
 
-class LengthAwarePaginator(Paginator):
-    def __init__(this, items: Collection, total: int, perPage: int, currentPage: int = 1, pageName: str = "page", path: str | None = None) -> None:
+class LengthAwarePaginator(Paginator[ItemT]):
+    def __init__(this, items: Iterable[ItemT], total: int, perPage: int, currentPage: int = 1, pageName: str = "page", path: str | None = None) -> None:
         this.total_ = int(total)
         super().__init__(items, perPage, currentPage, pageName, path)
         this.items = Collection(list(items))
@@ -284,11 +287,11 @@ class Cursor:
         return f"Cursor({this.parameters!r}, pointsToNextItems={this.pointsToNextItems_})"
 
 
-class CursorPaginator:
+class CursorPaginator(Generic[ItemT]):
     """Laravel's cursor paginator: pages by "rows after this one" instead of an offset, so deep
     pages stay fast and rows added meanwhile never shift a page. It knows no page numbers or total."""
 
-    def __init__(this, items: Any, perPage: int, cursor: Cursor | None = None, cursorName: str = "cursor",
+    def __init__(this, items: Iterable[ItemT], perPage: int, cursor: Cursor | None = None, cursorName: str = "cursor",
                  parameters: list[str] | None = None, path: str | None = None) -> None:
         this.perPage = int(perPage)
         this.cursor_ = cursor
@@ -302,7 +305,7 @@ class CursorPaginator:
         allItems = allItems[: this.perPage]
         if cursor is not None and cursor.pointsToPreviousItems():
             allItems.reverse()
-        this.items = Collection(allItems)
+        this.items: Collection[ItemT] = Collection(allItems)
 
     # Resolving the request's cursor ---------------------------------------------
 
@@ -379,24 +382,24 @@ class CursorPaginator:
         previousCursor = this.previousCursor()
         return None if previousCursor is None else this.url(previousCursor)
 
-    def withPath(this, path: str) -> "CursorPaginator":
+    def withPath(this, path: str) -> Self:
         this.path = path
         return this
 
-    def setPath(this, path: str) -> "CursorPaginator":
+    def setPath(this, path: str) -> Self:
         return this.withPath(path)
 
-    def appends(this, key: str | dict, value: Any = None) -> "CursorPaginator":
+    def appends(this, key: str | dict, value: Any = None) -> Self:
         if isinstance(key, dict):
             this.query.update({name: item for name, item in key.items() if name != this.cursorName})
         elif key != this.cursorName:
             this.query[key] = value
         return this
 
-    def withQueryString(this) -> "CursorPaginator":
+    def withQueryString(this) -> Self:
         return this.appends(Paginator.resolveQueryString())
 
-    def withFragment(this, fragment: str | None) -> "CursorPaginator":
+    def withFragment(this, fragment: str | None) -> Self:
         this.fragment = fragment
         return this
 
@@ -416,7 +419,7 @@ class CursorPaginator:
     def onLastPage(this) -> bool:
         return not this.hasMorePages()
 
-    def getCollection(this) -> Collection:
+    def getCollection(this) -> Collection[ItemT]:
         return this.items
 
     def through(this, callback: Callable[[Any], Any]) -> "CursorPaginator":
@@ -432,13 +435,13 @@ class CursorPaginator:
     def isNotEmpty(this) -> bool:
         return len(this.items) > 0
 
-    def __iter__(this) -> Iterator[Any]:
+    def __iter__(this) -> Iterator[ItemT]:
         return iter(this.items)
 
     def __len__(this) -> int:
         return len(this.items)
 
-    def __getitem__(this, index: int) -> Any:
+    def __getitem__(this, index: int) -> ItemT:
         return this.items[index]
 
     def toDict(this) -> dict[str, Any]:

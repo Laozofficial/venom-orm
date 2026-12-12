@@ -31,7 +31,7 @@ import contextvars
 import dis
 import functools
 import sys
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Generic, Self, TypeVar
 
 from venomorm.casts import now
 from venomorm.collection import Collection
@@ -40,6 +40,15 @@ from venomorm.support import plural, snake
 if TYPE_CHECKING:
     from venomorm.eloquent import EloquentBuilder
     from venomorm.model import Model
+
+    # For a type checker a relationship is a query for the related model with methods of its own
+    # on top, so post.comments().where(...).first() is a Comment or None. When the app runs,
+    # Relation.__getattr__ forwards to the query.
+    RelatedQuery = EloquentBuilder
+else:
+    RelatedQuery = Generic
+
+RelatedT = TypeVar("RelatedT", bound="Model")
 
 
 class RelationDeclaration:
@@ -180,8 +189,9 @@ class RelationMethod(RelationDeclaration):
 _morphMap: dict[str, Any] = {}
 
 
-class Relation:
-    """Base: a query against the related model constrained by one parent."""
+class Relation(RelatedQuery[RelatedT]):
+    """Base: a query against the related model constrained by one parent.
+    HasManyRelation[Comment] in a type hint is a relationship to comments."""
 
     @staticmethod
     def morphMap(mapping: dict[str, Any] | None = None, merge: bool = True) -> dict[str, Any]:
@@ -249,7 +259,7 @@ class Relation:
     def existenceQueryWithConstraints(this, parentClass: type["Model"]) -> "EloquentBuilder":
         return this.applyChainedConstraints(this.existenceQuery(parentClass))
 
-    def withDefault(this, attributes: dict | Callable | bool = True) -> "Relation":
+    def withDefault(this, attributes: dict | Callable | bool = True) -> Self:
         """An empty model instead of None when nothing is related: this.belongsTo(User).withDefault()."""
         this.declaration.options["default"] = attributes
         return this
@@ -282,7 +292,7 @@ class Relation:
             return query.get()
         return _limitedPerParent(query, partition)
 
-    def get(this, *columns: Any) -> Collection:
+    def get(this, *columns: Any) -> Collection[RelatedT]:
         return this.query.get(*columns)
 
     def getQuery(this) -> "EloquentBuilder":
@@ -317,7 +327,7 @@ def _keysOf(models: Collection, key: str) -> list[Any]:
     return seen
 
 
-class HasOneOrMany(Relation):
+class HasOneOrMany(Relation[RelatedT]):
     def foreignKey(this) -> str:
         return this.declaration.options.get("foreignKey") or f"{snake(this.parentClass.__name__)}_id"
 
@@ -349,17 +359,17 @@ class HasOneOrMany(Relation):
 
     # Writing through the relation
 
-    def make(this, attributes: dict | None = None) -> "Model":
+    def make(this, attributes: dict | None = None) -> RelatedT:
         instance = this.relatedClass(attributes or {})
         instance.setAttribute(this.foreignKey(), this.parent.getAttribute(this.localKey()))
         return instance
 
-    def create(this, attributes: dict | None = None) -> "Model":
+    def create(this, attributes: dict | None = None) -> RelatedT:
         instance = this.make(attributes)
         instance.save()
         return instance
 
-    def createMany(this, records: list[dict]) -> Collection:
+    def createMany(this, records: list[dict]) -> Collection[RelatedT]:
         return Collection([this.create(record) for record in records])
 
     def save(this, model: "Model") -> "Model":
@@ -370,11 +380,11 @@ class HasOneOrMany(Relation):
     def saveMany(this, models: list["Model"]) -> Collection:
         return Collection([this.save(model) for model in models])
 
-    def firstOrCreate(this, attributes: dict, values: dict | None = None) -> "Model":
+    def firstOrCreate(this, attributes: dict, values: dict | None = None) -> RelatedT:
         found = this.query.clone().where(attributes).first()
         return found if found is not None else this.create({**attributes, **(values or {})})
 
-    def updateOrCreate(this, attributes: dict, values: dict | None = None) -> "Model":
+    def updateOrCreate(this, attributes: dict, values: dict | None = None) -> RelatedT:
         found = this.query.clone().where(attributes).first()
         if found is None:
             return this.create({**attributes, **(values or {})})
@@ -382,7 +392,7 @@ class HasOneOrMany(Relation):
         return found
 
 
-class HasManyRelation(HasOneOrMany):
+class HasManyRelation(HasOneOrMany[RelatedT]):
     def getResults(this) -> Collection:
         return this.query.get()
 
@@ -395,7 +405,7 @@ class HasManyRelation(HasOneOrMany):
         return Collection()
 
 
-class HasOneRelation(HasOneOrMany):
+class HasOneRelation(HasOneOrMany[RelatedT]):
     """One related row. Declared with latestOfMany()/oldestOfMany()/ofMany() it picks the
     newest, oldest, largest or smallest of many rows, in SQL, for lazy and eager loads alike."""
 
@@ -464,7 +474,7 @@ class HasOneRelation(HasOneOrMany):
         return instance
 
 
-class BelongsToRelation(Relation):
+class BelongsToRelation(Relation[RelatedT]):
     def foreignKey(this) -> str:
         return this.declaration.options.get("foreignKey") or f"{snake(this.declaration.name or this.relatedClass.__name__)}_id"
 
@@ -532,7 +542,7 @@ class Pivot:
         return f"Pivot({this.attributes!r})"
 
 
-class BelongsToManyRelation(Relation):
+class BelongsToManyRelation(Relation[RelatedT]):
     def table(this) -> str:
         if this.declaration.options.get("table"):
             return this.declaration.options["table"]
@@ -698,7 +708,7 @@ class BelongsToManyRelation(Relation):
             return pivot
         return pivotClass(attributes)
 
-    def get(this, *columns: Any) -> Collection:
+    def get(this, *columns: Any) -> Collection[RelatedT]:
         return this._hydratePivot(this.query.get(*columns))
 
     def getResults(this) -> Collection:
@@ -815,7 +825,7 @@ class BelongsToManyRelation(Relation):
     def updateExistingPivot(this, relatedId: Any, attributes: dict) -> int:
         return this._pivotQuery().where(this.relatedPivotKey(), relatedId).update(attributes)
 
-    def create(this, attributes: dict | None = None, pivot: dict | None = None) -> "Model":
+    def create(this, attributes: dict | None = None, pivot: dict | None = None) -> RelatedT:
         instance = this.relatedClass.create(attributes or {})
         this.attach(instance.getKey(), pivot)
         return instance
@@ -829,7 +839,7 @@ class BelongsToManyRelation(Relation):
 # Has-one-through and has-many-through ----------------------------------------
 
 
-class HasManyThroughRelation(Relation):
+class HasManyThroughRelation(Relation[RelatedT]):
     """Rows of a distant model reached through an intermediate one: a Country has many Posts
     through its Users. Keys, all optional:
 
@@ -897,12 +907,12 @@ class HasManyThroughRelation(Relation):
             related.original.pop(this.THROUGH_KEY, None)
         return keys
 
-    def get(this, *columns: Any) -> Collection:
+    def get(this, *columns: Any) -> Collection[RelatedT]:
         results = this.query.get(*columns)
         this._takeThroughKey(results)
         return results
 
-    def first(this, *columns: Any) -> "Model | None":
+    def first(this, *columns: Any) -> RelatedT | None:
         found = this.query.first(*columns)
         if found is not None:
             this._takeThroughKey(Collection([found]))
@@ -934,7 +944,7 @@ class HasManyThroughRelation(Relation):
         return Collection()
 
 
-class HasOneThroughRelation(HasManyThroughRelation):
+class HasOneThroughRelation(HasManyThroughRelation[RelatedT]):
     """One distant row: a Mechanic has one car Owner through the Car."""
 
     def getResults(this) -> Any:
@@ -952,7 +962,7 @@ class HasOneThroughRelation(HasManyThroughRelation):
 # Polymorphic one-to-one and one-to-many --------------------------------------
 
 
-class MorphOneOrMany(HasOneOrMany):
+class MorphOneOrMany(HasOneOrMany[RelatedT]):
     """The parent side of a polymorphic relation: rows whose `{name}_id` and `{name}_type`
     point at this model. Options: type, id (column names), localKey."""
 
@@ -990,7 +1000,7 @@ class MorphOneOrMany(HasOneOrMany):
     def _ofManyExtraBindings(this) -> list[Any]:
         return [this.morphClass()]
 
-    def make(this, attributes: dict | None = None) -> "Model":
+    def make(this, attributes: dict | None = None) -> RelatedT:
         instance = super().make(attributes)
         instance.setAttribute(this.morphType(), this.morphClass())
         return instance
@@ -1000,15 +1010,15 @@ class MorphOneOrMany(HasOneOrMany):
         return super().save(model)
 
 
-class MorphManyRelation(MorphOneOrMany, HasManyRelation):
+class MorphManyRelation(MorphOneOrMany[RelatedT], HasManyRelation[RelatedT]):
     pass
 
 
-class MorphOneRelation(MorphOneOrMany, HasOneRelation):
+class MorphOneRelation(MorphOneOrMany[RelatedT], HasOneRelation[RelatedT]):
     pass
 
 
-class MorphToRelation(Relation):
+class MorphToRelation(Relation[RelatedT]):
     """The child side of a polymorphic relation: the model named by `{name}_type` with the
     key in `{name}_id`. Options: type, id (column names), ownerKey."""
 
@@ -1090,7 +1100,7 @@ class MorphToRelation(Relation):
 # Polymorphic many-to-many ----------------------------------------------------
 
 
-class MorphToManyRelation(BelongsToManyRelation):
+class MorphToManyRelation(BelongsToManyRelation[RelatedT]):
     """Many-to-many through one pivot table shared by several parent models: posts and videos
     both have tags through `taggables (tag_id, taggable_id, taggable_type)`. MorphedByMany is the
     inverse, declared on the Tag."""

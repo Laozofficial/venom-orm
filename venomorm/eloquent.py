@@ -9,16 +9,24 @@ class is forwarded to the underlying query builder, and the chain continues.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Generic, Iterable, Self, TypeVar, overload
 
 from venomorm.collection import Collection
 from venomorm.exceptions import ModelNotFound, RelationNotFound
-from venomorm.pagination import LengthAwarePaginator, Paginator
+from venomorm.pagination import CursorPaginator, LengthAwarePaginator, Paginator
 from venomorm.query.builder import Builder
 from venomorm.support import snake
 
 if TYPE_CHECKING:
     from venomorm.model import Model
+
+    # For a type checker a model query has every query builder method, each returning the model
+    # query, so a chain keeps its model. When the app runs, __getattr__ does the forwarding.
+    QueryMethods = Builder
+else:
+    QueryMethods = object
+
+ModelT = TypeVar("ModelT", bound="Model")
 
 PASS_THROUGH = {
     "toSql", "toRawSql", "getBindings", "dump", "exists", "doesntExist", "count", "sum", "avg", "average", "max", "min",
@@ -26,8 +34,11 @@ PASS_THROUGH = {
 }
 
 
-class EloquentBuilder:
-    def __init__(this, query: Builder, modelClass: type["Model"]) -> None:
+class EloquentBuilder(Generic[ModelT], QueryMethods):
+    """EloquentBuilder[Post] is a query for posts, for type hints: its first() is a Post or None,
+    its get() a Collection[Post]."""
+
+    def __init__(this, query: Builder, modelClass: type[ModelT]) -> None:
         this.query = query
         this.modelClass = modelClass
         this.eagerLoad: dict[str, Callable | None] = {}
@@ -44,7 +55,7 @@ class EloquentBuilder:
     def __getattr__(this, name: str) -> Any:
         scopeMethod = this.modelClass._findScope(name)
         if scopeMethod is not None:
-            def applyScope(*arguments: Any, **keywordArguments: Any) -> "EloquentBuilder":
+            def applyScope(*arguments: Any, **keywordArguments: Any) -> Any:
                 result = scopeMethod(this, *arguments, **keywordArguments)
                 return result if isinstance(result, EloquentBuilder) else this
             return applyScope
@@ -64,15 +75,15 @@ class EloquentBuilder:
     def getQuery(this) -> Builder:
         return this.query
 
-    def getModel(this) -> type["Model"]:
+    def getModel(this) -> type[ModelT]:
         return this.modelClass
 
-    def newModelInstance(this, attributes: dict | None = None) -> "Model":
+    def newModelInstance(this, attributes: dict | None = None) -> ModelT:
         return this.modelClass(attributes or {})
 
     # Hydration -------------------------------------------------------------
 
-    def hydrate(this, rows: list[dict[str, Any]]) -> Collection:
+    def hydrate(this, rows: list[dict[str, Any]]) -> Collection[ModelT]:
         if this._existsAliases:
             # SQLite and MySQL answer exists() with 1 or 0; withExists promises a bool.
             rows = [{key: (bool(value) if key in this._existsAliases and value is not None else value)
@@ -107,7 +118,7 @@ class EloquentBuilder:
 
     # Eager loading ---------------------------------------------------------
 
-    def with_(this, *relations: Any) -> "EloquentBuilder":
+    def with_(this, *relations: Any) -> Self:
         for relation in relations:
             if isinstance(relation, dict):
                 for name, constraint in relation.items():
@@ -118,10 +129,10 @@ class EloquentBuilder:
                 this._addEager(str(relation), None)
         return this
 
-    def load(this, *relations: Any) -> "EloquentBuilder":
+    def load(this, *relations: Any) -> Self:
         return this.with_(*relations)
 
-    def without(this, *relations: str) -> "EloquentBuilder":
+    def without(this, *relations: str) -> Self:
         for name in relations:
             this.eagerLoad.pop(name, None)
         return this
@@ -133,7 +144,7 @@ class EloquentBuilder:
             this.eagerLoad.setdefault(prefix, None)
         this.eagerLoad[name] = constraint
 
-    def withAggregate(this, relations: Any, column: str, function: str) -> "EloquentBuilder":
+    def withAggregate(this, relations: Any, column: str, function: str) -> Self:
         """Add a subquery column per relation: withAggregate('orders', 'price', 'sum') selects
         orders_sum_price. withCount, withSum, withAvg, withMin, withMax and withExists use it.
         `relations` is a name, 'name as alias', a list of those, or {name: constraint}."""
@@ -165,30 +176,30 @@ class EloquentBuilder:
                 this._existsAliases.add(alias)
         return this
 
-    def withCasts(this, casts: dict[str, Any]) -> "EloquentBuilder":
+    def withCasts(this, casts: dict[str, Any]) -> Self:
         """Casts for the columns of this query only, such as a selected subquery:
         User.select('users.*').addSelect({'last_posted_at': ...}).withCasts({'last_posted_at': 'datetime'})"""
         this._queryCasts.update(casts)
         return this
 
-    def withCount(this, *relations: Any) -> "EloquentBuilder":
+    def withCount(this, *relations: Any) -> Self:
         for relation in relations:
             this.withAggregate(relation, "*", "count")
         return this
 
-    def withSum(this, relations: Any, column: str) -> "EloquentBuilder":
+    def withSum(this, relations: Any, column: str) -> Self:
         return this.withAggregate(relations, column, "sum")
 
-    def withAvg(this, relations: Any, column: str) -> "EloquentBuilder":
+    def withAvg(this, relations: Any, column: str) -> Self:
         return this.withAggregate(relations, column, "avg")
 
-    def withMin(this, relations: Any, column: str) -> "EloquentBuilder":
+    def withMin(this, relations: Any, column: str) -> Self:
         return this.withAggregate(relations, column, "min")
 
-    def withMax(this, relations: Any, column: str) -> "EloquentBuilder":
+    def withMax(this, relations: Any, column: str) -> Self:
         return this.withAggregate(relations, column, "max")
 
-    def withExists(this, *relations: Any) -> "EloquentBuilder":
+    def withExists(this, *relations: Any) -> Self:
         for relation in relations:
             this.withAggregate(relation, "*", "exists")
         return this
@@ -196,7 +207,7 @@ class EloquentBuilder:
     # Relationship existence ------------------------------------------------
 
     def has(this, relation: str, operator: str = ">=", count: int = 1, boolean: str = "and",
-            callback: Callable | None = None) -> "EloquentBuilder":
+            callback: Callable | None = None) -> Self:
         if "." in relation:
             # has('posts.comments'): posts that themselves have comments, the count applying to the last step
             first, rest = relation.split(".", 1)
@@ -223,42 +234,42 @@ class EloquentBuilder:
             this.query.whereRaw(f"({counting.toSql()}) {operator} ?", counting.getBindings() + [count], boolean)
         return this
 
-    def orHas(this, relation: str, operator: str = ">=", count: int = 1) -> "EloquentBuilder":
+    def orHas(this, relation: str, operator: str = ">=", count: int = 1) -> Self:
         return this.has(relation, operator, count, "or")
 
-    def doesntHave(this, relation: str, boolean: str = "and", callback: Callable | None = None) -> "EloquentBuilder":
+    def doesntHave(this, relation: str, boolean: str = "and", callback: Callable | None = None) -> Self:
         return this.has(relation, "<", 1, boolean, callback)
 
-    def whereHas(this, relation: str, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> "EloquentBuilder":
+    def whereHas(this, relation: str, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> Self:
         return this.has(relation, operator, count, "and", callback)
 
-    def orWhereHas(this, relation: str, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> "EloquentBuilder":
+    def orWhereHas(this, relation: str, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> Self:
         return this.has(relation, operator, count, "or", callback)
 
-    def whereDoesntHave(this, relation: str, callback: Callable | None = None) -> "EloquentBuilder":
+    def whereDoesntHave(this, relation: str, callback: Callable | None = None) -> Self:
         return this.doesntHave(relation, "and", callback)
 
-    def orDoesntHave(this, relation: str) -> "EloquentBuilder":
+    def orDoesntHave(this, relation: str) -> Self:
         return this.doesntHave(relation, "or")
 
-    def orWhereDoesntHave(this, relation: str, callback: Callable | None = None) -> "EloquentBuilder":
+    def orWhereDoesntHave(this, relation: str, callback: Callable | None = None) -> Self:
         return this.doesntHave(relation, "or", callback)
 
-    def whereRelation(this, relation: str, column: Any, operator: Any = None, value: Any = None) -> "EloquentBuilder":
+    def whereRelation(this, relation: str, column: Any, operator: Any = None, value: Any = None) -> Self:
         return this.whereHas(relation, lambda query: query.where(column, operator, value))
 
-    def orWhereRelation(this, relation: str, column: Any, operator: Any = None, value: Any = None) -> "EloquentBuilder":
+    def orWhereRelation(this, relation: str, column: Any, operator: Any = None, value: Any = None) -> Self:
         return this.orWhereHas(relation, lambda query: query.where(column, operator, value))
 
-    def whereDoesntHaveRelation(this, relation: str, column: Any, operator: Any = None, value: Any = None) -> "EloquentBuilder":
+    def whereDoesntHaveRelation(this, relation: str, column: Any, operator: Any = None, value: Any = None) -> Self:
         return this.whereDoesntHave(relation, lambda query: query.where(column, operator, value))
 
-    def withWhereHas(this, relation: str, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> "EloquentBuilder":
+    def withWhereHas(this, relation: str, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> Self:
         """Filter by a relation and eager load it with the same constraint, in one call."""
         this.whereHas(relation, callback, operator, count)
         return this.with_({relation: callback} if callback is not None else relation)
 
-    def whereBelongsTo(this, related: Any, relationName: str | None = None, boolean: str = "and") -> "EloquentBuilder":
+    def whereBelongsTo(this, related: Any, relationName: str | None = None, boolean: str = "and") -> Self:
         """Post.whereBelongsTo(user): where user_id = user.id, the columns read from the BelongsTo
         relation. A collection of models gives a whereIn. Name the relation when there are several."""
         from venomorm.relations import BelongsToRelation
@@ -286,10 +297,10 @@ class EloquentBuilder:
             this.query.whereIn(column, keys, boolean)
         return this
 
-    def orWhereBelongsTo(this, related: Any, relationName: str | None = None) -> "EloquentBuilder":
+    def orWhereBelongsTo(this, related: Any, relationName: str | None = None) -> Self:
         return this.whereBelongsTo(related, relationName, "or")
 
-    def whereAttachedTo(this, related: Any, relationName: str | None = None) -> "EloquentBuilder":
+    def whereAttachedTo(this, related: Any, relationName: str | None = None) -> Self:
         """Rows linked through a many-to-many to these models: Post.whereAttachedTo(tag)."""
         models = list(related) if isinstance(related, (list, tuple, Collection)) else [related]
         relatedClass = type(models[0])
@@ -308,7 +319,7 @@ class EloquentBuilder:
     # Polymorphic existence -------------------------------------------------
 
     def whereHasMorph(this, relation: str, types: Any, callback: Callable | None = None, operator: str = ">=",
-                      count: int = 1, boolean: str = "and") -> "EloquentBuilder":
+                      count: int = 1, boolean: str = "and") -> Self:
         """Comment.whereHasMorph('commentable', [Post, Video], lambda query, type: query.where(...)).
         types='*' means every type found in the table."""
         from venomorm.relations import MorphToRelation, Relation
@@ -374,28 +385,28 @@ class EloquentBuilder:
         this.query.whereNested(group, boolean)
         return this
 
-    def orWhereHasMorph(this, relation: str, types: Any, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> "EloquentBuilder":
+    def orWhereHasMorph(this, relation: str, types: Any, callback: Callable | None = None, operator: str = ">=", count: int = 1) -> Self:
         return this.whereHasMorph(relation, types, callback, operator, count, "or")
 
-    def whereDoesntHaveMorph(this, relation: str, types: Any, callback: Callable | None = None) -> "EloquentBuilder":
+    def whereDoesntHaveMorph(this, relation: str, types: Any, callback: Callable | None = None) -> Self:
         return this.whereHasMorph(relation, types, callback, "<", 1)
 
-    def orWhereDoesntHaveMorph(this, relation: str, types: Any, callback: Callable | None = None) -> "EloquentBuilder":
+    def orWhereDoesntHaveMorph(this, relation: str, types: Any, callback: Callable | None = None) -> Self:
         return this.whereHasMorph(relation, types, callback, "<", 1, "or")
 
-    def hasMorph(this, relation: str, types: Any, operator: str = ">=", count: int = 1) -> "EloquentBuilder":
+    def hasMorph(this, relation: str, types: Any, operator: str = ">=", count: int = 1) -> Self:
         return this.whereHasMorph(relation, types, None, operator, count)
 
-    def doesntHaveMorph(this, relation: str, types: Any) -> "EloquentBuilder":
+    def doesntHaveMorph(this, relation: str, types: Any) -> Self:
         return this.whereDoesntHaveMorph(relation, types)
 
-    def whereMorphRelation(this, relation: str, types: Any, column: Any, operator: Any = None, value: Any = None) -> "EloquentBuilder":
+    def whereMorphRelation(this, relation: str, types: Any, column: Any, operator: Any = None, value: Any = None) -> Self:
         return this.whereHasMorph(relation, types, lambda query, type=None: query.where(column, operator, value))
 
-    def orWhereMorphRelation(this, relation: str, types: Any, column: Any, operator: Any = None, value: Any = None) -> "EloquentBuilder":
+    def orWhereMorphRelation(this, relation: str, types: Any, column: Any, operator: Any = None, value: Any = None) -> Self:
         return this.orWhereHasMorph(relation, types, lambda query, type=None: query.where(column, operator, value))
 
-    def whereMorphedTo(this, relation: str, model: Any, boolean: str = "and") -> "EloquentBuilder":
+    def whereMorphedTo(this, relation: str, model: Any, boolean: str = "and") -> Self:
         """Comment.whereMorphedTo('commentable', post): matches type and key; a class matches the type only."""
         from venomorm.relations import MorphToRelation
 
@@ -418,10 +429,10 @@ class EloquentBuilder:
         this.query.whereNested(group, boolean)
         return this
 
-    def orWhereMorphedTo(this, relation: str, model: Any) -> "EloquentBuilder":
+    def orWhereMorphedTo(this, relation: str, model: Any) -> Self:
         return this.whereMorphedTo(relation, model, "or")
 
-    def whereNotMorphedTo(this, relation: str, model: Any, boolean: str = "and") -> "EloquentBuilder":
+    def whereNotMorphedTo(this, relation: str, model: Any, boolean: str = "and") -> Self:
         from venomorm.relations import MorphToRelation
 
         relationObject = this.modelClass._relationFor(relation)
@@ -437,19 +448,19 @@ class EloquentBuilder:
                             [type(model).getMorphClass(), model.getAttribute(relationObject.ownerKey(type(model)))], boolean)
         return this
 
-    def orWhereNotMorphedTo(this, relation: str, model: Any) -> "EloquentBuilder":
+    def orWhereNotMorphedTo(this, relation: str, model: Any) -> Self:
         return this.whereNotMorphedTo(relation, model, "or")
 
     # Global scopes ---------------------------------------------------------
 
-    def withoutGlobalScope(this, scope: Any) -> "EloquentBuilder":
+    def withoutGlobalScope(this, scope: Any) -> Self:
         """Leave one global scope out of this query: a name, a scope class or an instance."""
         from venomorm.model import scopeKey
 
         this._removedScopes.add(scopeKey(scope))
         return this
 
-    def withoutGlobalScopes(this, scopes: Iterable[Any] | None = None) -> "EloquentBuilder":
+    def withoutGlobalScopes(this, scopes: Iterable[Any] | None = None) -> Self:
         """Leave out the given global scopes, or all of them (soft deletes included) with no argument."""
         if scopes is None:
             this._removedScopes.add("softDeletes")
@@ -459,7 +470,7 @@ class EloquentBuilder:
             this.withoutGlobalScope(scope)
         return this
 
-    def withoutGlobalScopesExcept(this, scopes: Iterable[Any]) -> "EloquentBuilder":
+    def withoutGlobalScopesExcept(this, scopes: Iterable[Any]) -> Self:
         from venomorm.model import scopeKey
 
         kept = {scopeKey(scope) for scope in scopes}
@@ -470,14 +481,14 @@ class EloquentBuilder:
     def removedScopes(this) -> list[str]:
         return sorted(this._removedScopes)
 
-    def withTrashed(this, withTrashed: bool = True) -> "EloquentBuilder":
+    def withTrashed(this, withTrashed: bool = True) -> Self:
         return this.withoutGlobalScope("softDeletes") if withTrashed else this.withoutTrashed()
 
-    def onlyTrashed(this) -> "EloquentBuilder":
+    def onlyTrashed(this) -> Self:
         this.withoutGlobalScope("softDeletes")
         return this.whereNotNull(this.modelClass.getQualifiedDeletedAtColumn())
 
-    def withoutTrashed(this) -> "EloquentBuilder":
+    def withoutTrashed(this) -> Self:
         this._removedScopes.discard("softDeletes")
         return this
 
@@ -508,7 +519,7 @@ class EloquentBuilder:
             if len(added) > 1 and any(where.get("boolean") == "or" for where in added):
                 _groupWheres(query, before)
 
-    def _wrapping(this, query: Builder) -> "EloquentBuilder":
+    def _wrapping(this, query: Builder) -> Self:
         """An EloquentBuilder over another query (a clone), without taking over its rowProcessor."""
         wrapper = object.__new__(EloquentBuilder)
         wrapper.query = query
@@ -521,22 +532,26 @@ class EloquentBuilder:
 
     # Reading ---------------------------------------------------------------
 
-    def get(this, *columns: Any) -> Collection:
+    def get(this, *columns: Any) -> Collection[ModelT]:
         this._applyGlobalScopes()
         return this.query.get(*columns)
 
-    def all(this, *columns: Any) -> Collection:
+    def all(this, *columns: Any) -> Collection[ModelT]:
         return this.get(*columns)
 
-    def first(this, *columns: Any) -> "Model | None":
+    def first(this, *columns: Any) -> ModelT | None:
         this._applyGlobalScopes()
         return this.query.first(*columns)
 
-    def firstOrFail(this, *columns: Any) -> "Model":
+    def firstOrFail(this, *columns: Any) -> ModelT:
         model = this.first(*columns)
         if model is None:
             raise ModelNotFound(this.modelClass.__name__)
         return model
+
+    if TYPE_CHECKING:
+        # Forwarded to the query builder, which hands back models here.
+        def sole(this, *columns: Any) -> ModelT: ...
 
     def firstOr(this, callback: Callable[[], Any] | Any, *columns: Any) -> Any:
         model = this.first(*columns)
@@ -544,15 +559,23 @@ class EloquentBuilder:
             return model
         return callback() if callable(callback) else callback
 
+    @overload
+    def find(this, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[ModelT]: ...
+    @overload
+    def find(this, key: Any, *columns: Any) -> ModelT | None: ...
     def find(this, key: Any, *columns: Any) -> Any:
         keyName = this.modelClass.getQualifiedKeyName()
         if isinstance(key, (list, tuple, set, Collection)):
             return this.whereIn(keyName, list(key)).get(*columns)
         return this.where(keyName, "=", key).first(*columns)
 
-    def findMany(this, keys: Iterable[Any], *columns: Any) -> Collection:
+    def findMany(this, keys: Iterable[Any], *columns: Any) -> Collection[ModelT]:
         return this.whereIn(this.modelClass.getQualifiedKeyName(), list(keys)).get(*columns)
 
+    @overload
+    def findOrFail(this, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[ModelT]: ...
+    @overload
+    def findOrFail(this, key: Any, *columns: Any) -> ModelT: ...
     def findOrFail(this, key: Any, *columns: Any) -> Any:
         result = this.find(key, *columns)
         if isinstance(key, (list, tuple, set)):
@@ -570,7 +593,7 @@ class EloquentBuilder:
             return model
         return callback() if callable(callback) else callback
 
-    def firstWhere(this, column: Any, operator: Any = None, value: Any = None) -> "Model | None":
+    def firstWhere(this, column: Any, operator: Any = None, value: Any = None) -> ModelT | None:
         return this.where(column, operator, value).first()
 
     def pluck(this, column: str, key: str | None = None) -> Collection:
@@ -608,16 +631,16 @@ class EloquentBuilder:
         this._applyGlobalScopes()
         return this.query.min(column)
 
-    def paginate(this, perPage: int | None = None, columns: Iterable[str] = ("*",), pageName: str = "page", page: int | None = None) -> LengthAwarePaginator:
+    def paginate(this, perPage: int | None = None, columns: Iterable[str] = ("*",), pageName: str = "page", page: int | None = None) -> LengthAwarePaginator[ModelT]:
         this._applyGlobalScopes()
         return this.query.paginate(perPage or this.modelClass.perPage, columns, pageName, page)
 
-    def simplePaginate(this, perPage: int | None = None, columns: Iterable[str] = ("*",), pageName: str = "page", page: int | None = None) -> Paginator:
+    def simplePaginate(this, perPage: int | None = None, columns: Iterable[str] = ("*",), pageName: str = "page", page: int | None = None) -> Paginator[ModelT]:
         this._applyGlobalScopes()
         return this.query.simplePaginate(perPage or this.modelClass.perPage, columns, pageName, page)
 
     def cursorPaginate(this, perPage: int | None = None, columns: Iterable[str] = ("*",), cursorName: str = "cursor",
-                       cursor: Any = None) -> Any:
+                       cursor: Any = None) -> CursorPaginator[ModelT]:
         """Keyset pagination. With no orderBy, models are ordered by their primary key, as in Laravel."""
         this._applyGlobalScopes()
         if not this.query.orders:
@@ -674,33 +697,33 @@ class EloquentBuilder:
 
     # Writing ---------------------------------------------------------------
 
-    def create(this, attributes: dict[str, Any] | None = None) -> "Model":
+    def create(this, attributes: dict[str, Any] | None = None) -> ModelT:
         model = this.newModelInstance(attributes)
         model.save()
         return model
 
-    def forceCreate(this, attributes: dict[str, Any]) -> "Model":
+    def forceCreate(this, attributes: dict[str, Any]) -> ModelT:
         model = this.newModelInstance()
         model.forceFill(attributes)
         model.save()
         return model
 
-    def make(this, attributes: dict[str, Any] | None = None) -> "Model":
+    def make(this, attributes: dict[str, Any] | None = None) -> ModelT:
         return this.newModelInstance(attributes)
 
-    def firstOrNew(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> "Model":
+    def firstOrNew(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> ModelT:
         model = this.where(attributes).first()
         if model is not None:
             return model
         return this.newModelInstance({**attributes, **(values or {})})
 
-    def firstOrCreate(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> "Model":
+    def firstOrCreate(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> ModelT:
         model = this.where(attributes).first()
         if model is not None:
             return model
         return this.create({**attributes, **(values or {})})
 
-    def updateOrCreate(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> "Model":
+    def updateOrCreate(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> ModelT:
         model = this.firstOrNew(attributes)
         model.fill(values or {})
         model.save()
@@ -731,7 +754,7 @@ class EloquentBuilder:
 
     # Copies ----------------------------------------------------------------
 
-    def clone(this) -> "EloquentBuilder":
+    def clone(this) -> Self:
         duplicate = EloquentBuilder(this.query.clone(), this.modelClass)
         duplicate.eagerLoad = dict(this.eagerLoad)
         duplicate._removedScopes = set(this._removedScopes)

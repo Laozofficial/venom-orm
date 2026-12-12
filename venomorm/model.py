@@ -26,7 +26,7 @@ import inspect
 import json
 import sys
 import textwrap
-from typing import Any, Callable, ClassVar, Iterable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable, Self, TypeVar, overload
 
 from venomorm import casts
 from venomorm.casts import _jsonDefault, cachesObject, castFromDatabase, castToDatabase, now, resolveCaster
@@ -52,6 +52,27 @@ from venomorm.relations import (
     currentRelation,
 )
 from venomorm.support import plural, snake
+
+if TYPE_CHECKING:
+    from venomorm.relations import (
+        BelongsToManyRelation,
+        BelongsToRelation,
+        HasManyRelation,
+        HasManyThroughRelation,
+        HasOneRelation,
+        HasOneThroughRelation,
+        MorphManyRelation,
+        MorphOneRelation,
+        MorphToManyRelation,
+        MorphToRelation,
+    )
+
+    # Post.where(...) and the other static calls, spelled out for a type checker.
+    from venomorm.statics import StaticQueries as MetaBase
+else:
+    MetaBase = type
+
+RelatedT = TypeVar("RelatedT", bound="Model")
 
 EVENTS = ("retrieved", "creating", "created", "updating", "updated", "saving", "saved", "deleting", "deleted",
           "trashed", "restoring", "restored", "forceDeleting", "forceDeleted", "replicating")
@@ -131,7 +152,7 @@ class SoftDeletes:
     DELETED_AT: ClassVar[str] = "deleted_at"
 
 
-class ModelMeta(type):
+class ModelMeta(MetaBase):
     """Lets `Post.where(...)` start a query and keeps a registry so relationships can name
     models by string."""
 
@@ -409,7 +430,7 @@ class Model(metaclass=ModelMeta):
         return cls.getGlobalScopes().get(scopeKey(scope))
 
     @classmethod
-    def query(cls) -> EloquentBuilder:
+    def query(cls) -> EloquentBuilder[Self]:
         cls._bootIfNotBooted()
         builder = EloquentBuilder(cls.getConnection().table(cls.getTable()), cls)
         if cls.alwaysLoad:
@@ -417,35 +438,47 @@ class Model(metaclass=ModelMeta):
         return builder
 
     @classmethod
-    def newQuery(cls) -> EloquentBuilder:
+    def newQuery(cls) -> EloquentBuilder[Self]:
         return cls.query()
 
     @classmethod
-    def on(cls, connectionName: str) -> EloquentBuilder:
+    def on(cls, connectionName: str) -> EloquentBuilder[Self]:
         builder = EloquentBuilder(DB.connection(connectionName).table(cls.getTable()), cls)
         return builder
 
     @classmethod
-    def onWriteConnection(cls) -> EloquentBuilder:
+    def onWriteConnection(cls) -> EloquentBuilder[Self]:
         """A query that reads from the `write` side, for when the newest data matters."""
         return cls.query().useWritePdo()
 
     @classmethod
-    def all(cls, *columns: Any) -> Collection:
+    def all(cls, *columns: Any) -> Collection[Self]:
         return cls.query().get(*columns)
 
     @classmethod
-    def create(cls, attributes: dict[str, Any] | None = None) -> "Model":
+    def create(cls, attributes: dict[str, Any] | None = None) -> Self:
         return cls.query().create(attributes)
 
     @classmethod
-    def make(cls, attributes: dict[str, Any] | None = None) -> "Model":
+    def make(cls, attributes: dict[str, Any] | None = None) -> Self:
         return cls(attributes or {})
 
+    @overload
+    @classmethod
+    def find(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
+    @overload
+    @classmethod
+    def find(cls, key: Any, *columns: Any) -> Self | None: ...
     @classmethod
     def find(cls, key: Any, *columns: Any) -> Any:
         return cls.query().find(key, *columns)
 
+    @overload
+    @classmethod
+    def findOrFail(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
+    @overload
+    @classmethod
+    def findOrFail(cls, key: Any, *columns: Any) -> Self: ...
     @classmethod
     def findOrFail(cls, key: Any, *columns: Any) -> Any:
         return cls.query().findOrFail(key, *columns)
@@ -513,7 +546,7 @@ class Model(metaclass=ModelMeta):
         return declaration.bind(None, cls)
 
     @classmethod
-    def _fromRow(cls, row: dict[str, Any]) -> "Model":
+    def _fromRow(cls, row: dict[str, Any]) -> Self:
         model = cls()
         object.__setattr__(model, "attributes", dict(row))
         object.__setattr__(model, "original", dict(row))
@@ -610,7 +643,7 @@ class Model(metaclass=ModelMeta):
     def getRawAttribute(this, key: str, default: Any = None) -> Any:
         return this.attributes.get(key, default)
 
-    def setAttribute(this, key: str, value: Any) -> "Model":
+    def setAttribute(this, key: str, value: Any) -> Self:
         accessor = type(this)._accessorDeclarations.get(key)
         if accessor is not None:
             accessor.__set__(this, value)
@@ -625,7 +658,7 @@ class Model(metaclass=ModelMeta):
         this.attributes[key] = this._castForDatabaseValue(key, value)
         return this
 
-    def setRawAttributes(this, attributes: dict[str, Any], sync: bool = False) -> "Model":
+    def setRawAttributes(this, attributes: dict[str, Any], sync: bool = False) -> Self:
         object.__setattr__(this, "attributes", dict(attributes))
         object.__setattr__(this, "_castObjectCache", {})
         if sync:
@@ -647,7 +680,7 @@ class Model(metaclass=ModelMeta):
             return type(this).getCasts()
         return {**type(this).getCasts(), **extra}
 
-    def mergeCasts(this, casts: dict[str, Any]) -> "Model":
+    def mergeCasts(this, casts: dict[str, Any]) -> Self:
         """Casts for this instance only, on top of the model's: what withCasts() uses."""
         object.__setattr__(this, "_extraCasts", {**this.__dict__.get("_extraCasts", {}), **casts})
         return this
@@ -726,7 +759,7 @@ class Model(metaclass=ModelMeta):
 
     # Mass assignment -------------------------------------------------------
 
-    def fill(this, attributes: dict[str, Any]) -> "Model":
+    def fill(this, attributes: dict[str, Any]) -> Self:
         if type(this).usesTableColumns():
             # No fillable or guarded on the model: its table's columns decide, and anything else
             # (_token, _method, a typo) is left out, as Laravel leaves out keys not in $fillable.
@@ -816,7 +849,7 @@ class Model(metaclass=ModelMeta):
         """callback(model, key) runs instead of raising; what it returns is the attribute's value."""
         Model._missingAttributeViolationHandler = callback
 
-    def forceFill(this, attributes: dict[str, Any]) -> "Model":
+    def forceFill(this, attributes: dict[str, Any]) -> Self:
         for key, value in attributes.items():
             this.setAttribute(key, value)
         return this
@@ -927,7 +960,7 @@ class Model(metaclass=ModelMeta):
     def getChanges(this) -> dict[str, Any]:
         return dict(this.__dict__.get("_changes", {}))
 
-    def syncOriginal(this) -> "Model":
+    def syncOriginal(this) -> Self:
         this._mergeCachedCasts()
         object.__setattr__(this, "original", dict(this.attributes))
         return this
@@ -945,7 +978,7 @@ class Model(metaclass=ModelMeta):
         return cls.primaryKey
 
     @classmethod
-    def resolveRouteBinding(cls, value: Any, field: str | None = None) -> "Model | None":
+    def resolveRouteBinding(cls, value: Any, field: str | None = None) -> Self | None:
         column = field or cls.getRouteKeyName()
         if usesUniqueIds(cls) and column in cls().uniqueIds() and not cls().isValidUniqueId(value):
             return None   # a malformed uuid or ulid is a 404, never a database error
@@ -1153,7 +1186,7 @@ class Model(metaclass=ModelMeta):
     def trashed(this) -> bool:
         return this.usesSoftDeletes() and this.attributes.get(this.DELETED_AT) is not None
 
-    def fresh(this, *relations: str) -> "Model | None":
+    def fresh(this, *relations: str) -> Self | None:
         if not this.exists:
             return None
         query = this._newQueryWithoutScopes().where(this.primaryKey, "=", this.getKey())
@@ -1161,7 +1194,7 @@ class Model(metaclass=ModelMeta):
             query.with_(*relations)
         return query.first()
 
-    def refresh(this) -> "Model":
+    def refresh(this) -> Self:
         fresh = this.fresh()
         if fresh is not None:
             object.__setattr__(this, "attributes", dict(fresh.attributes))
@@ -1170,7 +1203,7 @@ class Model(metaclass=ModelMeta):
             this.syncOriginal()
         return this
 
-    def replicate(this, exclude: Iterable[str] = ()) -> "Model":
+    def replicate(this, exclude: Iterable[str] = ()) -> Self:
         """An unsaved copy without the key and timestamps. Fires `replicating` on the copy."""
         skipped = set(exclude) | {this.primaryKey, this.CREATED_AT, this.UPDATED_AT, this.DELETED_AT}
         if usesUniqueIds(type(this)):
@@ -1181,7 +1214,7 @@ class Model(metaclass=ModelMeta):
         copy._fireEvent("replicating")
         return copy
 
-    def replicateQuietly(this, exclude: Iterable[str] = ()) -> "Model":
+    def replicateQuietly(this, exclude: Iterable[str] = ()) -> Self:
         return Model.withoutEvents(lambda: this.replicate(exclude))
 
     def is_(this, other: Any) -> bool:
@@ -1193,20 +1226,46 @@ class Model(metaclass=ModelMeta):
 
     # Relationships as methods, named and ordered as Laravel's ----------------------
 
+    @overload
+    def hasOne(this, related: type[RelatedT], foreignKey: str | None = None,
+               localKey: str | None = None) -> HasOneRelation[RelatedT]: ...
+    @overload
+    def hasOne(this, related: str, foreignKey: str | None = None,
+               localKey: str | None = None) -> HasOneRelation[Any]: ...
     def hasOne(this, related: Any, foreignKey: str | None = None, localKey: str | None = None) -> Any:
         """def profile(this): return this.hasOne(Profile)"""
         return this._relationship(HasOne(related, **_given(foreignKey=foreignKey, localKey=localKey)))
 
+    @overload
+    def hasMany(this, related: type[RelatedT], foreignKey: str | None = None,
+                localKey: str | None = None) -> HasManyRelation[RelatedT]: ...
+    @overload
+    def hasMany(this, related: str, foreignKey: str | None = None,
+                localKey: str | None = None) -> HasManyRelation[Any]: ...
     def hasMany(this, related: Any, foreignKey: str | None = None, localKey: str | None = None) -> Any:
         """def comments(this): return this.hasMany(Comment)"""
         return this._relationship(HasMany(related, **_given(foreignKey=foreignKey, localKey=localKey)))
 
+    @overload
+    def belongsTo(this, related: type[RelatedT], foreignKey: str | None = None, ownerKey: str | None = None,
+                  relation: str | None = None) -> BelongsToRelation[RelatedT]: ...
+    @overload
+    def belongsTo(this, related: str, foreignKey: str | None = None, ownerKey: str | None = None,
+                  relation: str | None = None) -> BelongsToRelation[Any]: ...
     def belongsTo(this, related: Any, foreignKey: str | None = None, ownerKey: str | None = None,
                   relation: str | None = None) -> Any:
         """def author(this): return this.belongsTo(User, 'user_id'). Without a foreign key it is the
         method's name plus _id, as in Laravel: def user(this) uses user_id."""
         return this._relationship(BelongsTo(related, **_given(foreignKey=foreignKey, ownerKey=ownerKey)), relation)
 
+    @overload
+    def belongsToMany(this, related: type[RelatedT], table: str | None = None, foreignPivotKey: str | None = None,
+                      relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
+                      relation: str | None = None) -> BelongsToManyRelation[RelatedT]: ...
+    @overload
+    def belongsToMany(this, related: str, table: str | None = None, foreignPivotKey: str | None = None,
+                      relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
+                      relation: str | None = None) -> BelongsToManyRelation[Any]: ...
     def belongsToMany(this, related: Any, table: str | None = None, foreignPivotKey: str | None = None,
                       relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
                       relation: str | None = None) -> Any:
@@ -1215,33 +1274,70 @@ class Model(metaclass=ModelMeta):
                          parentKey=parentKey, relatedKey=relatedKey)
         return this._relationship(BelongsToMany(related, **options), relation)
 
+    @overload
+    def hasManyThrough(this, related: type[RelatedT], through: Any, firstKey: str | None = None,
+                       secondKey: str | None = None, localKey: str | None = None,
+                       secondLocalKey: str | None = None) -> HasManyThroughRelation[RelatedT]: ...
+    @overload
+    def hasManyThrough(this, related: str, through: Any, firstKey: str | None = None, secondKey: str | None = None,
+                       localKey: str | None = None,
+                       secondLocalKey: str | None = None) -> HasManyThroughRelation[Any]: ...
     def hasManyThrough(this, related: Any, through: Any, firstKey: str | None = None, secondKey: str | None = None,
                        localKey: str | None = None, secondLocalKey: str | None = None) -> Any:
         """def deployments(this): return this.hasManyThrough(Deployment, Environment)"""
         options = _given(firstKey=firstKey, secondKey=secondKey, localKey=localKey, secondLocalKey=secondLocalKey)
         return this._relationship(HasManyThrough(related, through, **options))
 
+    @overload
+    def hasOneThrough(this, related: type[RelatedT], through: Any, firstKey: str | None = None,
+                      secondKey: str | None = None, localKey: str | None = None,
+                      secondLocalKey: str | None = None) -> HasOneThroughRelation[RelatedT]: ...
+    @overload
+    def hasOneThrough(this, related: str, through: Any, firstKey: str | None = None, secondKey: str | None = None,
+                      localKey: str | None = None,
+                      secondLocalKey: str | None = None) -> HasOneThroughRelation[Any]: ...
     def hasOneThrough(this, related: Any, through: Any, firstKey: str | None = None, secondKey: str | None = None,
                       localKey: str | None = None, secondLocalKey: str | None = None) -> Any:
         options = _given(firstKey=firstKey, secondKey=secondKey, localKey=localKey, secondLocalKey=secondLocalKey)
         return this._relationship(HasOneThrough(related, through, **options))
 
+    @overload
+    def morphOne(this, related: type[RelatedT], name: str, type: str | None = None, id: str | None = None,
+                 localKey: str | None = None) -> MorphOneRelation[RelatedT]: ...
+    @overload
+    def morphOne(this, related: str, name: str, type: str | None = None, id: str | None = None,
+                 localKey: str | None = None) -> MorphOneRelation[Any]: ...
     def morphOne(this, related: Any, name: str, type: str | None = None, id: str | None = None,
                  localKey: str | None = None) -> Any:
         """def image(this): return this.morphOne(Image, 'imageable')"""
         return this._relationship(MorphOne(related, name, **_given(type=type, id=id, localKey=localKey)))
 
+    @overload
+    def morphMany(this, related: type[RelatedT], name: str, type: str | None = None, id: str | None = None,
+                  localKey: str | None = None) -> MorphManyRelation[RelatedT]: ...
+    @overload
+    def morphMany(this, related: str, name: str, type: str | None = None, id: str | None = None,
+                  localKey: str | None = None) -> MorphManyRelation[Any]: ...
     def morphMany(this, related: Any, name: str, type: str | None = None, id: str | None = None,
                   localKey: str | None = None) -> Any:
         """def comments(this): return this.morphMany(Comment, 'commentable')"""
         return this._relationship(MorphMany(related, name, **_given(type=type, id=id, localKey=localKey)))
 
     def morphTo(this, name: str | None = None, type: str | None = None, id: str | None = None,
-                ownerKey: str | None = None) -> Any:
+                ownerKey: str | None = None) -> MorphToRelation[Any]:
         """def commentable(this): return this.morphTo(). The columns are the method's name plus
         _type and _id, as in Laravel."""
         return this._relationship(MorphTo(name, **_given(type=type, id=id, ownerKey=ownerKey)))
 
+    @overload
+    def morphToMany(this, related: type[RelatedT], name: str, table: str | None = None,
+                    foreignPivotKey: str | None = None, relatedPivotKey: str | None = None,
+                    parentKey: str | None = None, relatedKey: str | None = None, relation: str | None = None,
+                    inverse: bool = False) -> MorphToManyRelation[RelatedT]: ...
+    @overload
+    def morphToMany(this, related: str, name: str, table: str | None = None, foreignPivotKey: str | None = None,
+                    relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
+                    relation: str | None = None, inverse: bool = False) -> MorphToManyRelation[Any]: ...
     def morphToMany(this, related: Any, name: str, table: str | None = None, foreignPivotKey: str | None = None,
                     relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
                     relation: str | None = None, inverse: bool = False) -> Any:
@@ -1252,6 +1348,15 @@ class Model(metaclass=ModelMeta):
             return this._relationship(MorphedByMany(related, name, **options), relation)
         return this._relationship(MorphToMany(related, name, **options), relation)
 
+    @overload
+    def morphedByMany(this, related: type[RelatedT], name: str, table: str | None = None,
+                      foreignPivotKey: str | None = None, relatedPivotKey: str | None = None,
+                      parentKey: str | None = None, relatedKey: str | None = None,
+                      relation: str | None = None) -> MorphToManyRelation[RelatedT]: ...
+    @overload
+    def morphedByMany(this, related: str, name: str, table: str | None = None, foreignPivotKey: str | None = None,
+                      relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
+                      relation: str | None = None) -> MorphToManyRelation[Any]: ...
     def morphedByMany(this, related: Any, name: str, table: str | None = None, foreignPivotKey: str | None = None,
                       relatedPivotKey: str | None = None, parentKey: str | None = None, relatedKey: str | None = None,
                       relation: str | None = None) -> Any:
@@ -1300,7 +1405,7 @@ class Model(metaclass=ModelMeta):
             raise RelationNotFound(type(this).__name__, name)
         return declaration.bind(this)
 
-    def setRelation(this, name: str, value: Any) -> "Model":
+    def setRelation(this, name: str, value: Any) -> Self:
         declaration = type(this)._relationDeclarations.get(name)
         if declaration is not None and isinstance(value, Model):
             value.__dict__["_loadedVia"] = (declaration.bind(this), this, name)
@@ -1309,7 +1414,7 @@ class Model(metaclass=ModelMeta):
         this.relations[name] = value
         return this
 
-    def unsetRelation(this, name: str) -> "Model":
+    def unsetRelation(this, name: str) -> Self:
         this.relations.pop(name, None)
         return this
 
@@ -1319,38 +1424,38 @@ class Model(metaclass=ModelMeta):
     def getRelations(this) -> dict[str, Any]:
         return dict(this.relations)
 
-    def load(this, *relations: Any) -> "Model":
+    def load(this, *relations: Any) -> Self:
         builder = type(this).query().with_(*relations)
         builder.eagerLoadRelations(Collection([this]))
         return this
 
-    def loadMissing(this, *relations: str) -> "Model":
+    def loadMissing(this, *relations: str) -> Self:
         missing = [name for name in relations if not this.relationLoaded(name.split(".")[0])]
         return this.load(*missing) if missing else this
 
-    def loadAggregate(this, relations: Any, column: str, function: str) -> "Model":
+    def loadAggregate(this, relations: Any, column: str, function: str) -> Self:
         """Fill in an aggregate of a relation on a model already in hand: post.loadSum('comments', 'votes')."""
         Collection([this]).loadAggregate(relations, column, function)
         return this
 
-    def loadCount(this, *relations: Any) -> "Model":
+    def loadCount(this, *relations: Any) -> Self:
         for relation in relations:
             this.loadAggregate(relation, "*", "count")
         return this
 
-    def loadSum(this, relations: Any, column: str) -> "Model":
+    def loadSum(this, relations: Any, column: str) -> Self:
         return this.loadAggregate(relations, column, "sum")
 
-    def loadAvg(this, relations: Any, column: str) -> "Model":
+    def loadAvg(this, relations: Any, column: str) -> Self:
         return this.loadAggregate(relations, column, "avg")
 
-    def loadMin(this, relations: Any, column: str) -> "Model":
+    def loadMin(this, relations: Any, column: str) -> Self:
         return this.loadAggregate(relations, column, "min")
 
-    def loadMax(this, relations: Any, column: str) -> "Model":
+    def loadMax(this, relations: Any, column: str) -> Self:
         return this.loadAggregate(relations, column, "max")
 
-    def loadExists(this, *relations: Any) -> "Model":
+    def loadExists(this, *relations: Any) -> Self:
         for relation in relations:
             this.loadAggregate(relation, "*", "exists")
         return this
@@ -1391,25 +1496,25 @@ class Model(metaclass=ModelMeta):
     def only(this, *keys: str) -> dict[str, Any]:
         return {key: this.getAttribute(key) for key in keys}
 
-    def append(this, *attributes: Any) -> "Model":
+    def append(this, *attributes: Any) -> Self:
         """Add accessors to this model's serialised output: user.append('initials').toDict()."""
         names = [name for group in attributes for name in ([group] if isinstance(group, str) else group)]
         current = list(this.__dict__.get("_appends", type(this).appends))
         object.__setattr__(this, "_appends", current + [name for name in names if name not in current])
         return this
 
-    def setAppends(this, attributes: list[str]) -> "Model":
+    def setAppends(this, attributes: list[str]) -> Self:
         object.__setattr__(this, "_appends", list(attributes))
         return this
 
     def getAppends(this) -> list[str]:
         return list(this.__dict__.get("_appends", type(this).appends))
 
-    def makeHidden(this, *keys: str) -> "Model":
+    def makeHidden(this, *keys: str) -> Self:
         object.__setattr__(this, "hidden", list(this.hidden) + list(keys))
         return this
 
-    def makeVisible(this, *keys: str) -> "Model":
+    def makeVisible(this, *keys: str) -> Self:
         object.__setattr__(this, "hidden", [key for key in this.hidden if key not in keys])
         return this
 
@@ -1449,7 +1554,7 @@ class Model(metaclass=ModelMeta):
         return True
 
 
-RelatedModel = TypeVar("RelatedModel")
+RelatedModel = TypeVar("RelatedModel", bound="Model")
 
 
 class RelatedCollection(Collection[RelatedModel]):
@@ -1462,7 +1567,7 @@ class RelatedCollection(Collection[RelatedModel]):
         this.parent = parent
         this.name = name
 
-    def __call__(this) -> Relation:
+    def __call__(this) -> Relation[RelatedModel]:
         this.parent.unsetRelation(this.name)
         return this.relation
 

@@ -423,13 +423,18 @@ def _typedHelpers(name: str, imports: _Imports) -> list[str]:
     overload = imports.name("typing", "overload")
     iterable = imports.name("typing", "Iterable")
     collection = imports.name("venomorm", "Collection")
+    keys = f"list[{any_}] | tuple[{any_}, ...] | set[{any_}]"
     return [
         f"    @{overload}",
         "    @classmethod",
-        f"    def find(cls, key: list[{any_}] | tuple[{any_}, ...], *columns: {any_}) -> {collection}[{name}]: ...",
+        f"    def find(cls, key: {keys}, *columns: {any_}) -> {collection}[{name}]: ...",
         f"    @{overload}",
         "    @classmethod",
         f"    def find(cls, key: {any_}, *columns: {any_}) -> {name} | None: ...",
+        f"    @{overload}",
+        "    @classmethod",
+        f"    def findOrFail(cls, key: {keys}, *columns: {any_}) -> {collection}[{name}]: ...",
+        f"    @{overload}",
         "    @classmethod",
         f"    def findOrFail(cls, key: {any_}, *columns: {any_}) -> {name}: ...",
         "    @classmethod",
