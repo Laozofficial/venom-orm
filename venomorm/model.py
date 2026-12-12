@@ -340,15 +340,26 @@ class Model(metaclass=ModelMeta):
 
     @classmethod
     def _bootIfNotBooted(cls) -> None:
-        """Run booting() and booted() once per class, before its first query or instance, as
-        Laravel boots a model. Global scopes named in `globalScopes` are added here."""
+        """Run booting(), each mixin's boot method and booted() once per class, before its first
+        query or instance, as Laravel boots a model. Global scopes named in `globalScopes` are
+        added here."""
         if cls.__dict__.get("_bootedClass", False):
             return
         cls._bootedClass = True
         _callClassHook(cls, "booting")
         for scope in cls.globalScopes:
             cls.addGlobalScope(scope)
+        cls._bootTraits()
         _callClassHook(cls, "booted")
+
+    @classmethod
+    def _bootTraits(cls) -> None:
+        """Laravel's bootTraits: a mixin named Sluggable may define bootSluggable(cls), and it
+        runs once for every model that mixes it in, before booted()."""
+        for base in cls.__mro__:
+            if base is object or isinstance(base, ModelMeta):
+                continue
+            _callClassHook(cls, "boot" + base.__name__)
 
     @classmethod
     def booting(cls) -> None:
@@ -1411,6 +1422,14 @@ class Model(metaclass=ModelMeta):
     def __repr__(this) -> str:
         return f"{type(this).__name__}({this.toDict()!r})"
 
+    def __getstate__(this) -> dict[str, Any]:
+        """What a pickled model keeps, in a queued job for one: its attributes and its loaded
+        relationships, without the relationship object a value came through, which holds the
+        database connection."""
+        state = dict(this.__dict__)
+        state.pop("_loadedVia", None)
+        return state
+
     # Events --------------------------------------------------------------------
 
     def _fireEvent(this, event: str) -> Any:
@@ -1446,6 +1465,10 @@ class RelatedCollection(Collection[RelatedModel]):
     def __call__(this) -> Relation:
         this.parent.unsetRelation(this.name)
         return this.relation
+
+    def __reduce__(this) -> tuple:
+        # Pickles as a plain Collection: the relationship holds the database connection.
+        return (Collection, (list(this),))
 
 
 _RelatedCollection = RelatedCollection  # the name earlier releases used
