@@ -11,6 +11,17 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-20
+
+### Added
+
+- Async queries. Every method that runs SQL has an `Async` version: `getAsync`, `firstAsync`, `findAsync`, `countAsync` and the other aggregates, `paginateAsync`, `chunkAsync`, `lazyAsync`, `insertAsync`, `updateAsync`, `deleteAsync`, `upsertAsync`, `Model.createAsync`, `model.saveAsync()`, `refreshAsync`, `loadAsync`, relation reads and writes (`attachAsync`, `syncAsync`...), raw `DB.selectAsync` and the rest, and `DB.transactionAsync` (a callback or `async with`). Queries are compiled exactly as the sync ones are; only running them is async.
+- Drivers through new extras: `async-sqlite` (aiosqlite), `async-pgsql` (asyncpg), `async-mysql` and `async-mariadb` (aiomysql), and `async` for all three. SQL Server runs its async queries on a worker thread. Drivers are imported on the first async query only.
+- A pool per connection, sized by the connection's `pool` setting or Venom's `config('async.pool')`; `DB.disconnectAsync()` closes it.
+- Async model events and observers are awaited by the async save path.
+- `LazyLoadingInAsyncCode`: reading a relationship that is not loaded, on a model fetched by an async query while an event loop runs, raises it instead of blocking. Eager load or `await model.loadAsync(...)`.
+- `AsyncNotInstalled` when a driver is missing, naming the package and `venom install:async`.
+
 ## [0.0.10] - 2026-12-12
 
 ### Added
