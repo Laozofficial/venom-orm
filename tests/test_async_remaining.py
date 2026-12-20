@@ -458,7 +458,9 @@ def test_unprepared_errors_carry_the_sql(fileDatabase):  # noqa: F811
 
 
 def test_unprepared_on_the_in_memory_database():
-    """In-memory SQLite runs async queries on the sync connection, through a topic."""
+    """In-memory SQLite runs async queries on the sync connection, through a thread."""
+    DB.configure({"default": "sqlite", "connections": {"sqlite": {"driver": "sqlite", "database": ":memory:"}}})
+
     async def work():
         await DB.unpreparedAsync("create table notes (id integer primary key, body text); "
                                  "insert into notes (body) values ('a'); insert into notes (body) values ('b');")
