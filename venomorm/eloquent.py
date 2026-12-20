@@ -916,6 +916,11 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
         this._applyGlobalScopes()
         return await this.query.chunkByIdAsync(count, callback, *this._keyColumn(column, alias))
 
+    async def chunkByIdDescAsync(this, count: int, callback: Callable, column: str | None = None,
+                                 alias: str | None = None) -> bool:
+        this._applyGlobalScopes()
+        return await this.query.chunkByIdDescAsync(count, callback, *this._keyColumn(column, alias))
+
     async def eachByIdAsync(this, callback: Callable, count: int = 1000, column: str | None = None,
                             alias: str | None = None) -> bool:
         this._applyGlobalScopes()

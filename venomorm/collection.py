@@ -414,19 +414,51 @@ class Collection(list[T]):
             this.loadAggregate(relation, "*", "exists")
         return this
 
+    async def loadSumAsync(this, relations: Any, column: str) -> "Collection[T]":
+        return await this.loadAggregateAsync(relations, column, "sum")
+
+    async def loadAvgAsync(this, relations: Any, column: str) -> "Collection[T]":
+        return await this.loadAggregateAsync(relations, column, "avg")
+
+    async def loadMinAsync(this, relations: Any, column: str) -> "Collection[T]":
+        return await this.loadAggregateAsync(relations, column, "min")
+
+    async def loadMaxAsync(this, relations: Any, column: str) -> "Collection[T]":
+        return await this.loadAggregateAsync(relations, column, "max")
+
+    async def loadExistsAsync(this, *relations: Any) -> "Collection[T]":
+        for relation in relations:
+            await this.loadAggregateAsync(relation, "*", "exists")
+        return this
+
     def loadMorph(this, relation: str, relations: dict) -> "Collection[T]":
         """For a morphTo: load different relations per related type.
         activities.loadMorph('subject', {Post: ['author'], Video: ['channel']})"""
+        for models, wanted in this._morphLoads(relation, relations):
+            Collection(models).load(*wanted)
+        return this
+
+    async def loadMorphAsync(this, relation: str, relations: dict) -> "Collection[T]":
+        """loadMorph(), awaited. The morphTo itself is eager loaded first when some model has
+        not loaded it, since async code cannot read it lazily."""
+        await this.loadMissingAsync(relation)
+        for models, wanted in this._morphLoads(relation, relations):
+            await Collection(models).loadAsync(*wanted)
+        return this
+
+    def _morphLoads(this, relation: str, relations: dict) -> list[tuple[list, list]]:
+        """The related models of a morphTo grouped by class, each group with the relations to load on it."""
         groups: dict[Any, list] = {}
         for item in this:
             related = item.getAttribute(relation)
             if related is not None:
                 groups.setdefault(type(related), []).append(related)
+        loads = []
         for relatedClass, models in groups.items():
             wanted = relations.get(relatedClass) or relations.get(relatedClass.__name__)
             if wanted:
-                Collection(models).load(*([wanted] if isinstance(wanted, str) else wanted))
-        return this
+                loads.append((models, [wanted] if isinstance(wanted, str) else list(wanted)))
+        return loads
 
     def modelKeys(this) -> list:
         return [item.getKey() for item in this]
@@ -444,14 +476,29 @@ class Collection(list[T]):
 
     def fresh(this, *relations: Any) -> "Collection[T]":
         """The same models read again from the database, in the same order; deleted ones drop out."""
+        query = this._freshQuery(relations)
+        if query is None:
+            return Collection([])
+        return this._inThisOrder(query.get())
+
+    async def freshAsync(this, *relations: Any) -> "Collection[T]":
+        query = this._freshQuery(relations)
+        if query is None:
+            return Collection([])
+        return this._inThisOrder(await query.getAsync())
+
+    def _freshQuery(this, relations: tuple) -> Any:
         modelClass = this._modelClass()
         if modelClass is None:
-            return Collection([])
+            return None
         keyName = modelClass().getKeyName()
         query = modelClass.query()
         if relations:
             query = query.with_(*relations)
-        found = {model.getKey(): model for model in query.whereIn(keyName, this.modelKeys()).get()}
+        return query.whereIn(keyName, this.modelKeys())
+
+    def _inThisOrder(this, models: Iterable[Any]) -> "Collection[T]":
+        found = {model.getKey(): model for model in models}
         return Collection([found[item.getKey()] for item in this if item.getKey() in found])
 
     def toQuery(this) -> Any:

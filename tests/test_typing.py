@@ -116,7 +116,7 @@ def withoutModules(typeName: str) -> str:
 NOT_STATIC = {
     "beforeQuery", "applyBeforeQueryCallbacks", "getQuery", "getModel", "hydrate", "eagerLoadRelations",
     "newModelInstance", "removedScopes", "forNestedWhere", "clone", "cloneWithout", "mergeBindings", "addBinding",
-    "getRawBindings", "orderedChunkById", "mergeWheres", "setBindings", "getGrammar", "getConnection", "useWritePdo",
+    "getRawBindings", "orderedChunkById", "orderedChunkByIdAsync", "mergeWheres", "setBindings", "getGrammar", "getConnection", "useWritePdo",
     "forSubQuery", "addNestedWhereQuery",
 }
 EVENTS = {"retrieved", "creating", "created", "updating", "updated", "saving", "saved", "deleting", "deleted",

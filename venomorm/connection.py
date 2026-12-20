@@ -416,6 +416,10 @@ class Connection:
         this.recordsHaveBeenModified()
         return True
 
+    def affectingStatement(this, sql: str, bindings: list | tuple = ()) -> int:
+        """Run any statement and answer how many rows it changed, as update() and delete() do."""
+        return this._affecting(sql, bindings)
+
     def unprepared(this, sql: str) -> bool:
         started = time.perf_counter()
         if this._state().pretending:
@@ -596,6 +600,16 @@ class Connection:
 
     async def statementAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
         await this.asyncConnection().run(sql, bindings)
+        this.recordsHaveBeenModified()
+        return True
+
+    async def affectingStatementAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+        return await this._affectingAsync(sql, bindings)
+
+    async def unpreparedAsync(this, sql: str) -> bool:
+        """unprepared(), awaited: the SQL goes to the driver as it is, several statements where
+        the driver runs them (SQLite and PostgreSQL do)."""
+        await this.asyncConnection().unprepared(sql)
         this.recordsHaveBeenModified()
         return True
 
@@ -821,6 +835,9 @@ class DatabaseManager:
     def statement(this, sql: str, bindings: list | tuple = ()) -> bool:
         return this.connection().statement(sql, bindings)
 
+    def affectingStatement(this, sql: str, bindings: list | tuple = ()) -> int:
+        return this.connection().affectingStatement(sql, bindings)
+
     def unprepared(this, sql: str) -> bool:
         return this.connection().unprepared(sql)
 
@@ -879,6 +896,12 @@ class DatabaseManager:
 
     async def statementAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
         return await this.connection().statementAsync(sql, bindings)
+
+    async def affectingStatementAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+        return await this.connection().affectingStatementAsync(sql, bindings)
+
+    async def unpreparedAsync(this, sql: str) -> bool:
+        return await this.connection().unpreparedAsync(sql)
 
     def transactionAsync(this, callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
         return this.connection().transactionAsync(callback, attempts)

@@ -1343,6 +1343,11 @@ class Builder:
     # The same queries, awaited. Each builds its SQL with the code its sync twin uses and sends
     # it to connection.*Async; only the execution differs.
 
+    async def explainAsync(this) -> Collection:
+        sql = this.toSql()
+        return Collection(await this.connection.selectAsync(this.grammar.compileExplain(sql), this.getBindings(),
+                                                            this._readsFromReadSide()))
+
     async def getAsync(this, *columns: Any) -> Collection:
         if columns:
             this.select(*columns)
@@ -1385,6 +1390,9 @@ class Builder:
         query, columnName, keyName = this._pluckQuery(column, key)
         rows = await this.connection.selectAsync(query.toSql(), query.getBindings(), this._readsFromReadSide())
         return _pluckedCollection(rows, columnName, keyName)
+
+    async def implodeAsync(this, column: str, glue: str = "") -> str:
+        return glue.join(str(value) for value in await this.pluckAsync(column))
 
     async def existsAsync(this) -> bool:
         this.applyBeforeQueryCallbacks()
@@ -1447,10 +1455,19 @@ class Builder:
     async def chunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
                              alias: str | None = None) -> bool:
         """chunkById, awaited: pages by `column > last id`, so rows updated meanwhile never shift a page."""
+        return await this.orderedChunkByIdAsync(count, callback, column, alias)
+
+    async def chunkByIdDescAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
+                                 alias: str | None = None) -> bool:
+        """chunkByIdDesc, awaited: the highest ids first, paged by `column < last id`."""
+        return await this.orderedChunkByIdAsync(count, callback, column, alias, descending=True)
+
+    async def orderedChunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
+                                    alias: str | None = None, descending: bool = False) -> bool:
         this.applyBeforeQueryCallbacks()
         invoke = adaptCallback(callback, 2)
         page = 1
-        async for results in this._pagesById(count, column, alias, False, "chunkById"):
+        async for results in this._pagesById(count, column, alias, descending, "chunkById"):
             if await settle(invoke(results, page)) is False:
                 return False
             page += 1
@@ -1600,6 +1617,11 @@ class Builder:
         sql, bindings = this._createSub(query)
         return await this.connection.updateAsync(this.grammar.compileInsertUsing(this, list(columns), sql), bindings)
 
+    async def insertOrIgnoreUsingAsync(this, columns: list[str], query: Any) -> int:
+        this.applyBeforeQueryCallbacks()
+        sql, bindings = this._createSub(query)
+        return await this.connection.updateAsync(this.grammar.compileInsertOrIgnoreUsing(this, list(columns), sql), bindings)
+
     async def upsertAsync(this, values: dict | list[dict], uniqueBy: str | list[str], update: list[str] | None = None) -> int:
         compiled = this._upsertStatement(values, uniqueBy, update)
         if compiled is None:
@@ -1609,6 +1631,12 @@ class Builder:
     async def updateAsync(this, values: dict[str, Any]) -> int:
         this.applyBeforeQueryCallbacks()
         sql, bindings = this.grammar.compileUpdateWithBindings(this, values)
+        return await this.connection.updateAsync(sql, bindings)
+
+    async def updateFromAsync(this, values: dict[str, Any]) -> int:
+        """updateFrom(), awaited: PostgreSQL's UPDATE ... FROM. Other databases raise."""
+        this.applyBeforeQueryCallbacks()
+        sql, bindings = this.grammar.compileUpdateFrom(this, values)
         return await this.connection.updateAsync(sql, bindings)
 
     async def updateOrInsertAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> bool:

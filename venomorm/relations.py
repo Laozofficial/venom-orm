@@ -731,6 +731,9 @@ class BelongsToManyRelation(Relation[RelatedT]):
         """sync() with the same pivot values for every id."""
         return this.sync({key: dict(values) for key in this._idsFrom(ids)}, detaching)
 
+    async def syncWithPivotValuesAsync(this, ids: Any, values: dict, detaching: bool = True) -> dict[str, list]:
+        return await this.syncAsync({key: dict(values) for key in this._idsFrom(ids)}, detaching)
+
     def _selectWithPivot(this) -> None:
         relatedTable = this.relatedClass.getTable()
         pivotTable = this.table()
@@ -1159,6 +1162,10 @@ class MorphOneOrMany(HasOneOrMany[RelatedT]):
     def save(this, model: "Model") -> "Model":
         model.setAttribute(this.morphType(), this.morphClass())
         return super().save(model)
+
+    async def saveAsync(this, model: "Model") -> "Model":
+        model.setAttribute(this.morphType(), this.morphClass())
+        return await super().saveAsync(model)
 
 
 class MorphManyRelation(MorphOneOrMany[RelatedT], HasManyRelation[RelatedT]):

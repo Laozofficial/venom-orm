@@ -1033,10 +1033,20 @@ class Model(metaclass=ModelMeta):
 
     @classmethod
     def resolveRouteBinding(cls, value: Any, field: str | None = None) -> Self | None:
+        query = cls._routeBindingQuery(value, field)
+        return query.first() if query is not None else None
+
+    @classmethod
+    async def resolveRouteBindingAsync(cls, value: Any, field: str | None = None) -> Self | None:
+        query = cls._routeBindingQuery(value, field)
+        return await query.firstAsync() if query is not None else None
+
+    @classmethod
+    def _routeBindingQuery(cls, value: Any, field: str | None) -> EloquentBuilder[Self] | None:
         column = field or cls.getRouteKeyName()
         if usesUniqueIds(cls) and column in cls().uniqueIds() and not cls().isValidUniqueId(value):
             return None   # a malformed uuid or ulid is a 404, never a database error
-        return cls.query().where(cls.qualifyColumn(field or cls.getRouteKeyName()), "=", value).first()
+        return cls.query().where(cls.qualifyColumn(column), "=", value)
 
     # Persistence -----------------------------------------------------------
 
@@ -1330,8 +1340,26 @@ class Model(metaclass=ModelMeta):
     async def saveQuietlyAsync(this) -> bool:
         return await Model.withoutEventsAsync(this.saveAsync)
 
+    async def updateQuietlyAsync(this, attributes: dict[str, Any] | None = None) -> bool:
+        return await Model.withoutEventsAsync(lambda: this.updateAsync(attributes))
+
     async def deleteQuietlyAsync(this) -> bool | None:
         return await Model.withoutEventsAsync(this.deleteAsync)
+
+    async def forceDeleteQuietlyAsync(this) -> bool | None:
+        return await Model.withoutEventsAsync(this.forceDeleteAsync)
+
+    async def restoreQuietlyAsync(this) -> bool:
+        return await Model.withoutEventsAsync(this.restoreAsync)
+
+    async def touchQuietlyAsync(this, attribute: str | None = None) -> bool:
+        return await Model.withoutEventsAsync(lambda: this.touchAsync(attribute))
+
+    async def incrementQuietlyAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await Model.withoutEventsAsync(lambda: this.incrementAsync(column, amount, extra))
+
+    async def decrementQuietlyAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await Model.withoutEventsAsync(lambda: this.decrementAsync(column, amount, extra))
 
     @staticmethod
     async def withoutEventsAsync(callback: Callable[[], Any]) -> Any:
@@ -1342,6 +1370,19 @@ class Model(metaclass=ModelMeta):
             return await settle(callback())
         finally:
             _eventsMuted.reset(token)
+
+    @staticmethod
+    async def withoutTouchingAsync(callback: Callable[[], Any]) -> Any:
+        """Model.withoutTouching() for async code: saves inside the callback, awaited, touch no owner."""
+        return await Model.withoutTouchingOnAsync([Model], callback)
+
+    @staticmethod
+    async def withoutTouchingOnAsync(models: list[type], callback: Callable[[], Any]) -> Any:
+        token = _touchesIgnored.set(_touchesIgnored.get() + tuple(models))
+        try:
+            return await settle(callback())
+        finally:
+            _touchesIgnored.reset(token)
 
     async def _performInsertAsync(this) -> bool:
         if usesUniqueIds(type(this)):
@@ -1681,6 +1722,28 @@ class Model(metaclass=ModelMeta):
     async def loadCountAsync(this, *relations: Any) -> Self:
         for relation in relations:
             await Collection([this]).loadAggregateAsync(relation, "*", "count")
+        return this
+
+    async def loadAggregateAsync(this, relations: Any, column: str, function: str) -> Self:
+        """loadAggregate(), awaited: `await post.loadSumAsync('comments', 'votes')`."""
+        await Collection([this]).loadAggregateAsync(relations, column, function)
+        return this
+
+    async def loadSumAsync(this, relations: Any, column: str) -> Self:
+        return await this.loadAggregateAsync(relations, column, "sum")
+
+    async def loadAvgAsync(this, relations: Any, column: str) -> Self:
+        return await this.loadAggregateAsync(relations, column, "avg")
+
+    async def loadMinAsync(this, relations: Any, column: str) -> Self:
+        return await this.loadAggregateAsync(relations, column, "min")
+
+    async def loadMaxAsync(this, relations: Any, column: str) -> Self:
+        return await this.loadAggregateAsync(relations, column, "max")
+
+    async def loadExistsAsync(this, *relations: Any) -> Self:
+        for relation in relations:
+            await this.loadAggregateAsync(relation, "*", "exists")
         return this
 
     def loadAggregate(this, relations: Any, column: str, function: str) -> Self:

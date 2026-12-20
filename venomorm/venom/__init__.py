@@ -52,6 +52,14 @@ class DatabaseNotification(Model):
         if this.getAttribute("read_at") is not None:
             this.forceFill({"read_at": None}).save()
 
+    async def markAsReadAsync(this) -> None:
+        if this.getAttribute("read_at") is None:
+            await this.forceFill({"read_at": datetime.datetime.now()}).saveAsync()
+
+    async def markAsUnreadAsync(this) -> None:
+        if this.getAttribute("read_at") is not None:
+            await this.forceFill({"read_at": None}).saveAsync()
+
     def read(this) -> bool:
         return this.getAttribute("read_at") is not None
 

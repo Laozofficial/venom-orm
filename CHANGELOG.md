@@ -11,6 +11,22 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-20
+
+### Added
+
+- The async versions of the I/O methods 0.0.11 left out:
+  - Models: `updateQuietlyAsync`, `forceDeleteQuietlyAsync`, `restoreQuietlyAsync`, `touchQuietlyAsync`, `incrementQuietlyAsync` and `decrementQuietlyAsync` (no events, as the sync quiet methods); `loadAggregateAsync`, `loadSumAsync`, `loadAvgAsync`, `loadMinAsync`, `loadMaxAsync` and `loadExistsAsync`; `resolveRouteBindingAsync`; `Model.withoutTouchingAsync` and `Model.withoutTouchingOnAsync`, so async saves inside the callback touch no owner.
+  - Model collections: `loadSumAsync`, `loadAvgAsync`, `loadMinAsync`, `loadMaxAsync`, `loadExistsAsync`, `loadMorphAsync` (eager loads the morphTo first when it is not loaded) and `freshAsync`.
+  - Query builder: `explainAsync`, `implodeAsync`, `chunkByIdDescAsync`, `orderedChunkByIdAsync`, `insertOrIgnoreUsingAsync` and `updateFromAsync`. A model query has `chunkByIdDescAsync` too, paging by the model's key, and `User.implodeAsync(...)` and the others start a query from the model as the sync calls do.
+  - Connections and `DB`: `unpreparedAsync`, which sends the SQL as it is (several statements on SQLite, PostgreSQL and SQL Server), and `affectingStatementAsync`, which answers the number of rows changed. The sync `affectingStatement` is new as well.
+  - Relations: `BelongsToManyRelation.syncWithPivotValuesAsync`.
+  - Notifications: `DatabaseNotification.markAsReadAsync` and `markAsUnreadAsync`.
+
+### Fixed
+
+- `saveAsync` and `saveManyAsync` on a morphOne or morphMany relation set the `*_type` column, as `save` does. They used to set only the id.
+
 ## [0.0.11] - 2026-12-20
 
 ### Added

@@ -189,6 +189,35 @@ def test_postgres_transactions_run_on_one_connection(fakeAsyncpg):
     assert raw.closed is True           # run() closed the pool
 
 
+def test_postgres_unprepared_goes_through_the_simple_protocol_untouched(fakeAsyncpg):
+    script = "create table t (code text); insert into t values ('100%'); insert into t values ('?')"
+
+    async def work():
+        await DB.unpreparedAsync(script)
+        async with DB.transactionAsync():
+            await DB.connection().unpreparedAsync("update t set code = 'x'")
+    run(work())
+    assert len(fakeAsyncpg) == 1
+    raw = fakeAsyncpg[0]
+    assert raw.executed == [script, "BEGIN", "update t set code = 'x'", "COMMIT"]
+    assert raw.prepared == []           # nothing was prepared or rewritten
+
+
+def test_postgres_update_from(fakeAsyncpg):
+    async def work():
+        pool = DB.connection().asyncConnection().pool("write")
+        raw = await pool.acquire()
+        pool.release(raw)
+        raw.status = "UPDATE 4"
+        changed = await DB.table("people").join("moves", "moves.name", "=", "people.name") \
+            .where("people.active", True).updateFromAsync({"city": DB.raw('"moves"."city"')})
+        return raw, changed
+    raw, changed = run(work())
+    assert changed == 4
+    assert raw.prepared[0].startswith('update "people" set "city" = "moves"."city" from "moves" where')
+    assert '"moves"."name" = "people"."name"' in raw.prepared[0] and "$1" in raw.prepared[0]
+
+
 # MySQL through a stand-in aiomysql ----------------------------------------------------------------
 
 
@@ -200,7 +229,7 @@ class FakeMySqlCursor:
         this.lastrowid = None
         this.rows = []
 
-    async def execute(this, sql, arguments):
+    async def execute(this, sql, arguments=None):
         this.connection.executed.append((sql, arguments))
         if sql.lstrip().lower().startswith("select"):
             this.description = [("name",)]
@@ -267,6 +296,14 @@ def test_mysql_uses_percent_placeholders_and_reports_ids_and_counts(fakeAiomysql
     assert raw.cursorsClosed == 3 and raw.closed is True
 
 
+def test_mysql_unprepared_sends_no_arguments(fakeAiomysql):
+    """With no arguments PyMySQL leaves a `%` in the SQL alone, as the sync side's unprepared() does."""
+    run(DB.unpreparedAsync("update users set note = '100%' where name like 'A%'"))
+    raw = fakeAiomysql[0]
+    assert raw.executed == [("update users set note = '100%' where name like 'A%'", None)]
+    assert raw.cursorsClosed == 1
+
+
 def test_mariadb_names_its_own_extra_when_the_driver_is_missing(monkeypatch):
     from venomorm import AsyncNotInstalled
 
@@ -307,10 +344,15 @@ class FakeMssqlCursor:
     def fetchall(this):
         return this.rows
 
+    def nextset(this):
+        this.connection.batchesRead += 1
+        return this.connection.batchesRead < 3
+
 
 class FakeMssqlConnection:
     def __init__(this):
         this.executed = []
+        this.batchesRead = 0
         this.closed = False
 
     def cursor(this):
@@ -355,6 +397,18 @@ def test_sql_server_runs_the_sync_driver_on_a_thread_with_the_context(fakePymssq
     assert [entry[0] for entry in raw.executed][1] == "begin transaction"
     assert [entry[0] for entry in raw.executed][-1] == "commit transaction"
     assert raw.closed is True
+
+
+def test_sql_server_unprepared_reads_every_result_of_the_batch_on_a_thread(fakePymssql):
+    async def work():
+        await DB.unpreparedAsync("update users set a = 1; update users set b = 2; update users set c = 3")
+        return threading.get_ident()
+    loopThread = run(work())
+    raw = fakePymssql[0]
+    sql, arguments, thread, _ = raw.executed[0]
+    assert sql == "update users set a = 1; update users set b = 2; update users set c = 3" and arguments == ()
+    assert thread != loopThread
+    assert raw.batchesRead == 3
 
 
 # The pool -------------------------------------------------------------------------------------------

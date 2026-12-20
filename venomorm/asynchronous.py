@@ -130,6 +130,11 @@ class AsyncDriver:
     async def run(this, raw: Any, statement: str, bindings: list[Any]) -> AsyncResult:
         raise NotImplementedError
 
+    async def runUnprepared(this, raw: Any, sql: str) -> None:
+        """Raw SQL as it is written: no bindings and no placeholder rewriting, as unprepared()
+        sends it. A driver that can run several statements in one call does."""
+        await this.run(raw, sql, [])
+
     async def stream(this, raw: Any, statement: str, bindings: list[Any], chunkSize: int) -> AsyncIterator[dict[str, Any]]:
         """The rows of a select one at a time. The default reads the whole result first, as
         PyMySQL and psycopg do for cursor(); a driver that can fetch in chunks does so."""
@@ -199,6 +204,9 @@ class SqliteDriver(AsyncDriver):
             return AsyncResult(rows, cursor.rowcount, cursor.lastrowid)
         finally:
             await cursor.close()
+
+    async def runUnprepared(this, raw: Any, sql: str) -> None:
+        await raw.executescript(sql)        # several statements, as the sync side's executescript
 
     async def stream(this, raw: Any, statement: str, bindings: list[Any], chunkSize: int) -> AsyncIterator[dict[str, Any]]:
         cursor = await raw.execute(statement, tuple(bindings))
@@ -286,6 +294,9 @@ class PostgresDriver(AsyncDriver):
         rows = [dict(record) for record in await prepared.fetch(*values)]
         return AsyncResult(rows, _countFromStatus(prepared.get_statusmsg()) if not rows else len(rows))
 
+    async def runUnprepared(this, raw: Any, sql: str) -> None:
+        await raw.execute(sql)              # the simple protocol: several statements in one string
+
     def abandon(this, raw: Any) -> None:
         terminate = getattr(raw, "terminate", None)
         try:
@@ -336,6 +347,13 @@ class MySqlDriver(AsyncDriver):
         finally:
             await settle(cursor.close())
 
+    async def runUnprepared(this, raw: Any, sql: str) -> None:
+        cursor = await raw.cursor()
+        try:
+            await cursor.execute(sql)       # no arguments, so a `%` in the SQL is left alone
+        finally:
+            await settle(cursor.close())
+
     async def close(this, raw: Any) -> None:
         close = getattr(raw, "ensure_closed", None) or getattr(raw, "close", None)
         if close is not None:
@@ -374,6 +392,23 @@ class ThreadDriver(AsyncDriver):
             cursor.execute(statement, tuple(bindings))
             rows = [dict(row) for row in cursor.fetchall()] if cursor.description else []
             return AsyncResult(rows, cursor.rowcount, getattr(cursor, "lastrowid", None))
+
+    async def runUnprepared(this, raw: Any, sql: str) -> None:
+        await runSync(this._runUnpreparedOnThread, raw, sql)
+
+    def _runUnpreparedOnThread(this, raw: Any, sql: str) -> None:
+        from venomorm.connection import _NO_LOCK, SQL_SERVER_DRIVERS
+
+        with this.connection._lock if this.sharesOneConnection else _NO_LOCK:
+            if this.connection.driver == "sqlite":
+                raw.executescript(sql)
+            elif this.connection.driver in SQL_SERVER_DRIVERS:
+                cursor = raw.cursor()
+                cursor.execute(sql)
+                while cursor.nextset():     # a batch may hold several statements; run through them all
+                    pass
+            else:
+                raw.cursor().execute(sql)
 
     async def close(this, raw: Any) -> None:
         if not this.sharesOneConnection:
@@ -735,6 +770,42 @@ class AsyncConnection:
             raise
         except Exception as error:
             raise QueryException(str(error), sql, prepared) from error
+
+    async def unprepared(this, sql: str) -> None:
+        """Raw SQL sent as it is, on the write side or inside the open transaction: no bindings,
+        no placeholder rewriting. Logged and heard by listeners as run() is."""
+        connection = this.connection
+        started = time.perf_counter()
+        if connection._state().pretending:
+            connection.queryLog.append({"query": sql, "bindings": [], "time": 0.0})
+            return
+        transaction = this.currentTransaction()
+        if transaction is not None:
+            async with transaction.lock:
+                await this._executeUnprepared(transaction.raw, sql)
+        else:
+            pool = this.pool("write")
+            raw = await pool.acquire()
+            broken = False
+            try:
+                await this._executeUnprepared(raw, sql)
+            except QueryException as error:
+                broken = connection._causedByLostConnection(error)
+                raise
+            except BaseException:
+                broken = True
+                raise
+            finally:
+                pool.release(raw, broken)
+        connection._logQuery(sql, [], started)
+
+    async def _executeUnprepared(this, raw: Any, sql: str) -> None:
+        try:
+            await this.driver.runUnprepared(raw, sql)
+        except (QueryException, AsyncNotInstalled):
+            raise
+        except Exception as error:
+            raise QueryException(str(error), sql) from error
 
     async def stream(this, sql: str, bindings: list | tuple = (), chunkSize: int = 1000,
                      useRead: bool = True) -> AsyncIterator[dict[str, Any]]:
