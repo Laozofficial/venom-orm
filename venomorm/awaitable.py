@@ -21,7 +21,7 @@ import functools
 import inspect
 from typing import Any, Callable
 
-__all__ = ["MissingAwait", "awaitable", "inAsyncCode", "missedAwaits", "raiseMissedAwaits", "syncCode"]
+__all__ = ["MissingAwait", "awaitable", "freshMissedAwaits", "inAsyncCode", "missedAwaits", "raiseMissedAwaits", "syncCode"]
 
 
 class MissingAwait(RuntimeError):
@@ -66,6 +66,11 @@ class syncCode:
 def missedAwaits() -> list[str]:
     """The calls in this task that were made without await and never used."""
     return list(_missed.get() or [])
+
+
+def freshMissedAwaits() -> None:
+    """Start an empty list of missed awaits for a new request or test."""
+    _missed.set([])
 
 
 def raiseMissedAwaits() -> None:
@@ -143,7 +148,38 @@ class Pending:
         this._awaited = True
         raise _misuse(this._label)
 
+    def __str__(this) -> str:
+        this._awaited = True
+        raise _misuse(this._label)
+
+    def __format__(this, spec: str) -> str:
+        this._awaited = True
+        raise _misuse(this._label)
+
+    def __contains__(this, item: Any) -> bool:
+        this._awaited = True
+        raise _misuse(this._label)
+
+    def _compare(this, other: Any) -> bool:
+        this._awaited = True
+        raise _misuse(this._label)
+
+    __ne__ = __lt__ = __le__ = __gt__ = __ge__ = _compare
+    __int__ = __float__ = __index__ = __str__  # type: ignore[assignment]
     __hash__ = object.__hash__
+
+
+async def _resolved(value: Any) -> Any:
+    return value
+
+
+def _asAwaitable(result: Any, label: str) -> Any:
+    """What a non-coroutine async version gave back, made something to await. An async iterator,
+    a transaction or a pending dispatch is one already; a plain value is wrapped, so `await` works
+    on every dual call in async code."""
+    if inspect.isawaitable(result) or hasattr(result, "__aiter__") or hasattr(result, "__aenter__"):
+        return result
+    return Pending(lambda: _resolved(result), label)
 
 
 def _label(owner: Any, name: str) -> str:
@@ -183,12 +219,12 @@ def _dual(name: str, syncFunction: Callable[..., Any], owner: type | None = None
             return syncFunction(this, *args, **kwargs)
         target = this if isinstance(this, type) else type(this)
         if _syncIsNewer(target, name):
-            return Pending(lambda: _onWorkerThread(syncFunction, this, *args, **kwargs), _label(this, name))
+            # getattr, so a method patched onto the instance (a test double) is the one that runs
+            return Pending(lambda: _onWorkerThread(getattr(this, name), *args, **kwargs), _label(this, name))
         implementation = getattr(this, asyncName)
         if inspect.iscoroutinefunction(implementation):
             return Pending(lambda: implementation(*args, **kwargs), _label(this, name))
-        # An async iterator, a transaction, a pending dispatch: it is its own awaitable
-        return implementation(*args, **kwargs)
+        return _asAwaitable(implementation(*args, **kwargs), _label(this, name))
 
     method.__venomDual__ = True  # type: ignore[attr-defined]
     return method
@@ -207,8 +243,21 @@ def _wrap(cls: type) -> None:
             function = value.__func__
             if not getattr(function, "__venomDual__", False):
                 setattr(cls, name, staticmethod(_dualStatic(cls, name, function)))
+        elif inspect.iscoroutinefunction(value):
+            # `async def send(this, ...)` in a subclass is its async version; sync code runs it to the end
+            setattr(cls, "_" + name + "Async", value)
+            setattr(cls, name, _dual(name, _runToTheEnd(value)))
         elif inspect.isfunction(value) and not getattr(value, "__venomDual__", False):
             setattr(cls, name, _dual(name, value))
+
+
+def _runToTheEnd(asyncFunction: Callable[..., Any]) -> Callable[..., Any]:
+    """The sync face of an `async def` override: called where no event loop runs, it runs one."""
+    @functools.wraps(asyncFunction)
+    def method(this: Any, *args: Any, **kwargs: Any) -> Any:
+        return asyncio.run(asyncFunction(this, *args, **kwargs))
+
+    return method
 
 
 def _dualStatic(cls: type, name: str, syncFunction: Callable[..., Any]) -> Callable[..., Any]:
@@ -221,7 +270,7 @@ def _dualStatic(cls: type, name: str, syncFunction: Callable[..., Any]) -> Calla
         implementation = getattr(cls, asyncName)
         if inspect.iscoroutinefunction(implementation):
             return Pending(lambda: implementation(*args, **kwargs), f"{cls.__name__}.{name}")
-        return implementation(*args, **kwargs)
+        return _asAwaitable(implementation(*args, **kwargs), f"{cls.__name__}.{name}")
 
     method.__venomDual__ = True  # type: ignore[attr-defined]
     return method

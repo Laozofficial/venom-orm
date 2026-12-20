@@ -235,8 +235,8 @@ def test_transaction_block_commits_and_rolls_back(users):
     async def work():
         async with DB.transaction():
             await DB.table("users").insert({"name": "Dee", "email": "dee@example.com"})
-            assert DB.transactionLevel() == 1
-        assert DB.transactionLevel() == 0
+            assert await DB.transactionLevel() == 1
+        assert await DB.transactionLevel() == 0
         assert await DB.table("users").count() == 4
 
         with pytest.raises(RuntimeError):
@@ -270,10 +270,10 @@ def test_nested_transactions_use_savepoints(users):
             await DB.table("users").insert({"name": "Dee", "email": "dee@example.com"})
             with pytest.raises(RuntimeError):
                 async with DB.transaction():
-                    assert DB.transactionLevel() == 2
+                    assert await DB.transactionLevel() == 2
                     await DB.table("users").insert({"name": "Eve", "email": "eve@example.com"})
                     raise RuntimeError("inner only")
-            assert DB.transactionLevel() == 1
+            assert await DB.transactionLevel() == 1
             # the outer transaction still sees its own row and not the rolled back one
             assert await DB.table("users").where("name", "Dee").exists()
             assert not await DB.table("users").where("name", "Eve").exists()

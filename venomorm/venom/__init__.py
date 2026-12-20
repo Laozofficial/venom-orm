@@ -83,6 +83,17 @@ class VenomormRefresher:
 
 
 @awaitable
+def trackMissedAwaits() -> None:
+    """A query made without await in an async action fails that request, as Venom's own calls do."""
+    try:
+        from venom.support.awaitable import trackAlso
+    except ImportError:  # an older Venom: its checks only cover its own calls
+        return
+    from venomorm import awaitable as ormAwaitable
+
+    trackAlso(ormAwaitable.freshMissedAwaits, ormAwaitable.raiseMissedAwaits)
+
+
 class DatabaseServiceProvider:
     def __init__(this, app: Any) -> None:
         this.app = app
@@ -102,6 +113,7 @@ class DatabaseServiceProvider:
         useDatabaseNotificationModel(DatabaseNotification)
         bridgeModelEvents()
         connectPaginators()
+        trackMissedAwaits()
         # A new app gets a new fake(), as Laravel's does: unique() starts over for every test
         forgetFakers()
 
@@ -220,7 +232,7 @@ def bridgeModelEvents() -> None:
         return result
 
     Model._fireEvent = fireEvent
-    Model._fireEventAsync = fireEventAsync
+    Model._fireEventAsync = _fireEventAsync
     _modelEventsBridged = True
 
 
