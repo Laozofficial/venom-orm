@@ -2,7 +2,7 @@
 
     DB.table('users').where('votes', '>', 100).orderBy('name').get()
     DB.table('users').whereIn('id', [1, 2, 3]).update({'active': True})
-    await DB.table('users').where('votes', '>', 100).getAsync()
+    await DB.table('users').where('votes', '>', 100).get()
 
 The builder only collects parts. The grammar writes the SQL; the connection runs it. Every
 method that runs SQL has an async twin named with Async: it builds the same SQL with the same
@@ -23,6 +23,7 @@ from venomorm.collection import Collection, _get
 from venomorm.exceptions import MultipleRecordsFoundException, QueryException, RecordsNotFoundException
 from venomorm.lazy import LazyCollection, adaptCallback
 from venomorm.pagination import Cursor, CursorPaginator, LengthAwarePaginator, Paginator
+from venomorm.awaitable import awaitable
 
 if TYPE_CHECKING:
     from venomorm.connection import Connection
@@ -74,6 +75,7 @@ class JoinClause:
         return _Parent()
 
 
+@awaitable
 class Builder:
     def __init__(this, connection: "Connection") -> None:
         this.connection = connection
@@ -1343,15 +1345,15 @@ class Builder:
     # The same queries, awaited. Each builds its SQL with the code its sync twin uses and sends
     # it to connection.*Async; only the execution differs.
 
-    async def explainAsync(this) -> Collection:
+    async def _explainAsync(this) -> Collection:
         sql = this.toSql()
-        return Collection(await this.connection.selectAsync(this.grammar.compileExplain(sql), this.getBindings(),
+        return Collection(await this.connection._selectAsync(this.grammar.compileExplain(sql), this.getBindings(),
                                                             this._readsFromReadSide()))
 
-    async def getAsync(this, *columns: Any) -> Collection:
+    async def _getAsync(this, *columns: Any) -> Collection:
         if columns:
             this.select(*columns)
-        rows = await this.connection.selectAsync(this.toSql(), this.getBindings(), this._readsFromReadSide())
+        rows = await this.connection._selectAsync(this.toSql(), this.getBindings(), this._readsFromReadSide())
         return await this._processAsync(rows)
 
     async def _processAsync(this, rows: list[dict[str, Any]]) -> Any:
@@ -1359,80 +1361,80 @@ class Builder:
             return await this.asyncRowProcessor(rows)
         return this._process(rows)
 
-    async def firstAsync(this, *columns: Any) -> Any:
-        results = await this.take(1).getAsync(*columns)
+    async def _firstAsync(this, *columns: Any) -> Any:
+        results = await this.take(1)._getAsync(*columns)
         return results[0] if results else None
 
-    async def firstOrFailAsync(this, *columns: Any) -> Any:
-        result = await this.firstAsync(*columns)
+    async def _firstOrFailAsync(this, *columns: Any) -> Any:
+        result = await this._firstAsync(*columns)
         if result is None:
             raise QueryException("No record found for the query.", this.toSql(), this.getBindings())
         return result
 
-    async def soleAsync(this, *columns: Any) -> Any:
-        return _soleResult(await this.take(2).getAsync(*columns))
+    async def _soleAsync(this, *columns: Any) -> Any:
+        return _soleResult(await this.take(2)._getAsync(*columns))
 
-    async def findAsync(this, id: Any, *columns: Any) -> Any:
-        return await this.where("id", "=", id).firstAsync(*columns)
+    async def _findAsync(this, id: Any, *columns: Any) -> Any:
+        return await this.where("id", "=", id)._firstAsync(*columns)
 
-    async def valueAsync(this, column: str) -> Any:
+    async def _valueAsync(this, column: str) -> Any:
         selected, key = _selectableColumn(column)
-        row = await this.firstAsync(selected)
+        row = await this._firstAsync(selected)
         if row is None:
             return None
         return _readKey(row, key, column)
 
-    async def soleValueAsync(this, column: str) -> Any:
+    async def _soleValueAsync(this, column: str) -> Any:
         selected, key = _selectableColumn(column)
-        return _readKey(await this.soleAsync(selected), key, column)
+        return _readKey(await this._soleAsync(selected), key, column)
 
-    async def pluckAsync(this, column: str, key: str | None = None) -> Collection:
+    async def _pluckAsync(this, column: str, key: str | None = None) -> Collection:
         query, columnName, keyName = this._pluckQuery(column, key)
-        rows = await this.connection.selectAsync(query.toSql(), query.getBindings(), this._readsFromReadSide())
+        rows = await this.connection._selectAsync(query.toSql(), query.getBindings(), this._readsFromReadSide())
         return _pluckedCollection(rows, columnName, keyName)
 
-    async def implodeAsync(this, column: str, glue: str = "") -> str:
-        return glue.join(str(value) for value in await this.pluckAsync(column))
+    async def _implodeAsync(this, column: str, glue: str = "") -> str:
+        return glue.join(str(value) for value in await this._pluckAsync(column))
 
-    async def existsAsync(this) -> bool:
+    async def _existsAsync(this) -> bool:
         this.applyBeforeQueryCallbacks()
-        row = await this.connection.selectOneAsync(this.grammar.compileExists(this), this.getBindings(),
+        row = await this.connection._selectOneAsync(this.grammar.compileExists(this), this.getBindings(),
                                                    this._readsFromReadSide())
         return _existsResult(row)
 
-    async def doesntExistAsync(this) -> bool:
-        return not await this.existsAsync()
+    async def _doesntExistAsync(this) -> bool:
+        return not await this._existsAsync()
 
-    async def countAsync(this, column: str = "*") -> int:
+    async def _countAsync(this, column: str = "*") -> int:
         return int(await this._aggregateAsync("count", [column]) or 0)
 
-    async def sumAsync(this, column: str) -> Any:
+    async def _sumAsync(this, column: str) -> Any:
         return await this._aggregateAsync("sum", [column]) or 0
 
-    async def avgAsync(this, column: str) -> Any:
+    async def _avgAsync(this, column: str) -> Any:
         return await this._aggregateAsync("avg", [column])
 
-    async def averageAsync(this, column: str) -> Any:
-        return await this.avgAsync(column)
+    async def _averageAsync(this, column: str) -> Any:
+        return await this._avgAsync(column)
 
-    async def maxAsync(this, column: str) -> Any:
+    async def _maxAsync(this, column: str) -> Any:
         return await this._aggregateAsync("max", [column])
 
-    async def minAsync(this, column: str) -> Any:
+    async def _minAsync(this, column: str) -> Any:
         return await this._aggregateAsync("min", [column])
 
     async def _aggregateAsync(this, function: str, columns: list[str]) -> Any:
         clone = this._aggregateQuery(function, columns)
-        row = await clone.connection.selectOneAsync(clone.toSql(), clone.getBindings(), this._readsFromReadSide())
+        row = await clone.connection._selectOneAsync(clone.toSql(), clone.getBindings(), this._readsFromReadSide())
         return None if not row else row.get("aggregate")
 
-    async def chunkAsync(this, size: int, callback: Callable[..., Any]) -> bool:
+    async def _chunkAsync(this, size: int, callback: Callable[..., Any]) -> bool:
         """callback(results, page) per page of `size`, awaited when it is async; return False to stop."""
         this.applyBeforeQueryCallbacks()
         invoke = adaptCallback(callback, 2)
         page = 1
         while True:
-            results = await this.clone().forPage(page, size).getAsync()
+            results = await this.clone().forPage(page, size)._getAsync()
             if not results:
                 break
             if await settle(invoke(results, page)) is False:
@@ -1442,7 +1444,7 @@ class Builder:
             page += 1
         return True
 
-    async def eachAsync(this, callback: Callable[..., Any], size: int = 1000) -> bool:
+    async def _eachAsync(this, callback: Callable[..., Any], size: int = 1000) -> bool:
         invoke = adaptCallback(callback, 2)
 
         async def onChunk(results: Collection, page: int) -> Any:
@@ -1450,19 +1452,19 @@ class Builder:
                 if await settle(invoke(item, (page - 1) * size + index)) is False:
                     return False
             return None
-        return await this.chunkAsync(size, onChunk)
+        return await this._chunkAsync(size, onChunk)
 
-    async def chunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
+    async def _chunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
                              alias: str | None = None) -> bool:
         """chunkById, awaited: pages by `column > last id`, so rows updated meanwhile never shift a page."""
-        return await this.orderedChunkByIdAsync(count, callback, column, alias)
+        return await this._orderedChunkByIdAsync(count, callback, column, alias)
 
-    async def chunkByIdDescAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
+    async def _chunkByIdDescAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
                                  alias: str | None = None) -> bool:
         """chunkByIdDesc, awaited: the highest ids first, paged by `column < last id`."""
-        return await this.orderedChunkByIdAsync(count, callback, column, alias, descending=True)
+        return await this._orderedChunkByIdAsync(count, callback, column, alias, descending=True)
 
-    async def orderedChunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
+    async def _orderedChunkByIdAsync(this, count: int, callback: Callable[..., Any], column: str = "id",
                                     alias: str | None = None, descending: bool = False) -> bool:
         this.applyBeforeQueryCallbacks()
         invoke = adaptCallback(callback, 2)
@@ -1473,7 +1475,7 @@ class Builder:
             page += 1
         return True
 
-    async def eachByIdAsync(this, callback: Callable[..., Any], count: int = 1000, column: str = "id",
+    async def _eachByIdAsync(this, callback: Callable[..., Any], count: int = 1000, column: str = "id",
                             alias: str | None = None) -> bool:
         invoke = adaptCallback(callback, 2)
 
@@ -1482,7 +1484,7 @@ class Builder:
                 if await settle(invoke(item, (page - 1) * count + index)) is False:
                     return False
             return None
-        return await this.chunkByIdAsync(count, onChunk, column, alias)
+        return await this._chunkByIdAsync(count, onChunk, column, alias)
 
     async def _pagesById(this, count: int, column: str, alias: str | None, descending: bool,
                          operation: str) -> AsyncIterator[Collection]:
@@ -1494,7 +1496,7 @@ class Builder:
                 clone.forPageBeforeId(count, lastId, column)
             else:
                 clone.forPageAfterId(count, lastId, column)
-            results = await clone.getAsync()
+            results = await clone._getAsync()
             if len(results) == 0:
                 return
             yield results
@@ -1507,8 +1509,8 @@ class Builder:
             if len(results) != count:
                 return
 
-    def lazyAsync(this, chunkSize: int = 1000) -> AsyncIterator[Any]:
-        """`async for row in query.lazyAsync()`: `chunkSize` rows per query by offset. Needs an orderBy."""
+    def _lazyAsync(this, chunkSize: int = 1000) -> AsyncIterator[Any]:
+        """`async for row in query.lazy()`: `chunkSize` rows per query by offset. Needs an orderBy."""
         if chunkSize < 1:
             raise ValueError("The chunk size should be at least 1")
         this.applyBeforeQueryCallbacks()
@@ -1518,7 +1520,7 @@ class Builder:
         async def rows() -> AsyncIterator[Any]:
             page = 1
             while True:
-                results = await query.clone().forPage(page, chunkSize).getAsync()
+                results = await query.clone().forPage(page, chunkSize)._getAsync()
                 for row in results:
                     yield row
                 if len(results) < chunkSize:
@@ -1526,14 +1528,14 @@ class Builder:
                 page += 1
         return rows()
 
-    def lazyByIdAsync(this, chunkSize: int = 1000, column: str = "id", alias: str | None = None) -> AsyncIterator[Any]:
-        """`async for row in query.lazyByIdAsync()`: pages by id, safe for updating the rows while walking them."""
-        return this._lazyByIdAsync(chunkSize, column, alias, False)
+    def _lazyByIdAsync(this, chunkSize: int = 1000, column: str = "id", alias: str | None = None) -> AsyncIterator[Any]:
+        """`async for row in query.lazyById()`: pages by id, safe for updating the rows while walking them."""
+        return this._walkByIdAsync(chunkSize, column, alias, False)
 
-    def lazyByIdDescAsync(this, chunkSize: int = 1000, column: str = "id", alias: str | None = None) -> AsyncIterator[Any]:
-        return this._lazyByIdAsync(chunkSize, column, alias, True)
+    def _lazyByIdDescAsync(this, chunkSize: int = 1000, column: str = "id", alias: str | None = None) -> AsyncIterator[Any]:
+        return this._walkByIdAsync(chunkSize, column, alias, True)
 
-    def _lazyByIdAsync(this, chunkSize: int, column: str, alias: str | None, descending: bool) -> AsyncIterator[Any]:
+    def _walkByIdAsync(this, chunkSize: int, column: str, alias: str | None, descending: bool) -> AsyncIterator[Any]:
         if chunkSize < 1:
             raise ValueError("The chunk size should be at least 1")
         this.applyBeforeQueryCallbacks()
@@ -1545,8 +1547,8 @@ class Builder:
                     yield row
         return rows()
 
-    def cursorAsync(this) -> AsyncIterator[Any]:
-        """`async for row in query.cursorAsync()`: one query, rows read one at a time. With a row
+    def _cursorAsync(this) -> AsyncIterator[Any]:
+        """`async for row in query.cursor()`: one query, rows read one at a time. With a row
         processor (model queries) each row is hydrated on its own, so nothing is eager loaded."""
         sql = this.toSql()
         bindings = this.getBindings()
@@ -1557,7 +1559,7 @@ class Builder:
 
         async def rows() -> AsyncIterator[Any]:
             # aclosing: when the caller stops early, the connection goes back to the pool at once
-            async with contextlib.aclosing(connection.cursorAsync(sql, bindings, useReadPdo=readSide)) as found:
+            async with contextlib.aclosing(connection._cursorAsync(sql, bindings, useReadPdo=readSide)) as found:
                 async for row in found:
                     if processor is not None:
                         yield (await processor([row]))[0]
@@ -1567,22 +1569,22 @@ class Builder:
                         yield row
         return rows()
 
-    async def paginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",
+    async def _paginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",
                             page: int | None = None) -> LengthAwarePaginator:
         this.applyBeforeQueryCallbacks()
         page = max(1, int(page or LengthAwarePaginator.resolveCurrentPage(pageName)))
-        total = await this._countForPagination().countAsync()
-        items = await this.forPage(page, perPage).getAsync(*this._paginationColumns(columns)) if total else Collection([])
+        total = await this._countForPagination()._countAsync()
+        items = await this.forPage(page, perPage)._getAsync(*this._paginationColumns(columns)) if total else Collection([])
         return LengthAwarePaginator(items, total, perPage, page, pageName)
 
-    async def simplePaginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",
+    async def _simplePaginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), pageName: str = "page",
                                   page: int | None = None) -> Paginator:
         this.applyBeforeQueryCallbacks()
         page = max(1, int(page or Paginator.resolveCurrentPage(pageName)))
-        items = await this.forPage(page, perPage + 1).getAsync(*this._paginationColumns(columns))
+        items = await this.forPage(page, perPage + 1)._getAsync(*this._paginationColumns(columns))
         return Paginator(items, perPage, page, pageName)
 
-    async def cursorPaginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), cursorName: str = "cursor",
+    async def _cursorPaginateAsync(this, perPage: int = 15, columns: Iterable[str] = ("*",), cursorName: str = "cursor",
                                   cursor: Cursor | str | None = None) -> CursorPaginator:
         this.applyBeforeQueryCallbacks()
         if not isinstance(cursor, Cursor):
@@ -1592,80 +1594,80 @@ class Builder:
         if cursor is not None:
             query._addCursorConditions(query, None, None, 0, cursor, orders)
         query.limit(perPage + 1)
-        items = await query.getAsync(*query._paginationColumns(columns))
+        items = await query._getAsync(*query._paginationColumns(columns))
         return CursorPaginator(items, perPage, cursor, cursorName, [order["column"] for order in orders],
                                Paginator.resolveCurrentPath())
 
-    async def insertAsync(this, values: dict | list[dict]) -> bool:
+    async def _insertAsync(this, values: dict | list[dict]) -> bool:
         compiled = this._insertStatement(values)
         if compiled is None:
             return True
-        return await this.connection.insertAsync(*compiled)
+        return await this.connection._insertAsync(*compiled)
 
-    async def insertOrIgnoreAsync(this, values: dict | list[dict]) -> bool:
+    async def _insertOrIgnoreAsync(this, values: dict | list[dict]) -> bool:
         compiled = this._insertOrIgnoreStatement(values)
         if compiled is None:
             return True
-        return await this.connection.insertAsync(*compiled)
+        return await this.connection._insertAsync(*compiled)
 
-    async def insertGetIdAsync(this, values: dict, sequence: str | None = None) -> Any:
+    async def _insertGetIdAsync(this, values: dict, sequence: str | None = None) -> Any:
         sql = this.grammar.compileInsertGetId(this, values, sequence)
-        return await this.connection.insertGetIdAsync(sql, _withoutExpressions(values.values()), sequence)
+        return await this.connection._insertGetIdAsync(sql, _withoutExpressions(values.values()), sequence)
 
-    async def insertUsingAsync(this, columns: list[str], query: Any) -> int:
+    async def _insertUsingAsync(this, columns: list[str], query: Any) -> int:
         this.applyBeforeQueryCallbacks()
         sql, bindings = this._createSub(query)
-        return await this.connection.updateAsync(this.grammar.compileInsertUsing(this, list(columns), sql), bindings)
+        return await this.connection._updateAsync(this.grammar.compileInsertUsing(this, list(columns), sql), bindings)
 
-    async def insertOrIgnoreUsingAsync(this, columns: list[str], query: Any) -> int:
+    async def _insertOrIgnoreUsingAsync(this, columns: list[str], query: Any) -> int:
         this.applyBeforeQueryCallbacks()
         sql, bindings = this._createSub(query)
-        return await this.connection.updateAsync(this.grammar.compileInsertOrIgnoreUsing(this, list(columns), sql), bindings)
+        return await this.connection._updateAsync(this.grammar.compileInsertOrIgnoreUsing(this, list(columns), sql), bindings)
 
-    async def upsertAsync(this, values: dict | list[dict], uniqueBy: str | list[str], update: list[str] | None = None) -> int:
+    async def _upsertAsync(this, values: dict | list[dict], uniqueBy: str | list[str], update: list[str] | None = None) -> int:
         compiled = this._upsertStatement(values, uniqueBy, update)
         if compiled is None:
             return 0
-        return await this.connection.updateAsync(*compiled)
+        return await this.connection._updateAsync(*compiled)
 
-    async def updateAsync(this, values: dict[str, Any]) -> int:
+    async def _updateAsync(this, values: dict[str, Any]) -> int:
         this.applyBeforeQueryCallbacks()
         sql, bindings = this.grammar.compileUpdateWithBindings(this, values)
-        return await this.connection.updateAsync(sql, bindings)
+        return await this.connection._updateAsync(sql, bindings)
 
-    async def updateFromAsync(this, values: dict[str, Any]) -> int:
+    async def _updateFromAsync(this, values: dict[str, Any]) -> int:
         """updateFrom(), awaited: PostgreSQL's UPDATE ... FROM. Other databases raise."""
         this.applyBeforeQueryCallbacks()
         sql, bindings = this.grammar.compileUpdateFrom(this, values)
-        return await this.connection.updateAsync(sql, bindings)
+        return await this.connection._updateAsync(sql, bindings)
 
-    async def updateOrInsertAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> bool:
+    async def _updateOrInsertAsync(this, attributes: dict[str, Any], values: dict[str, Any] | None = None) -> bool:
         values = values or {}
-        if not await this.clone().where(attributes).existsAsync():
-            return await this.insertAsync({**attributes, **values})
+        if not await this.clone().where(attributes)._existsAsync():
+            return await this._insertAsync({**attributes, **values})
         if values:
-            await this.where(attributes).updateAsync(values)
+            await this.where(attributes)._updateAsync(values)
         return True
 
-    async def incrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
-        return await this.incrementEachAsync({column: amount}, extra)
+    async def _incrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await this._incrementEachAsync({column: amount}, extra)
 
-    async def decrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
-        return await this.decrementEachAsync({column: amount}, extra)
+    async def _decrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await this._decrementEachAsync({column: amount}, extra)
 
-    async def incrementEachAsync(this, columns: dict[str, int | float], extra: dict | None = None) -> int:
-        return await this.updateAsync({**this._stepColumns(columns, "+"), **(extra or {})})
+    async def _incrementEachAsync(this, columns: dict[str, int | float], extra: dict | None = None) -> int:
+        return await this._updateAsync({**this._stepColumns(columns, "+"), **(extra or {})})
 
-    async def decrementEachAsync(this, columns: dict[str, int | float], extra: dict | None = None) -> int:
-        return await this.updateAsync({**this._stepColumns(columns, "-"), **(extra or {})})
+    async def _decrementEachAsync(this, columns: dict[str, int | float], extra: dict | None = None) -> int:
+        return await this._updateAsync({**this._stepColumns(columns, "-"), **(extra or {})})
 
-    async def deleteAsync(this, id: Any = None) -> int:
-        return await this.connection.deleteAsync(*this._deleteStatement(id))
+    async def _deleteAsync(this, id: Any = None) -> int:
+        return await this.connection._deleteAsync(*this._deleteStatement(id))
 
-    async def truncateAsync(this) -> None:
+    async def _truncateAsync(this) -> None:
         for statement in this.grammar.compileTruncate(this):
             bindings = [str(this.fromTable)] if "sqlite_sequence" in statement else []
-            await this.connection.statementAsync(statement, bindings)
+            await this.connection._statementAsync(statement, bindings)
 
     # Copies --------------------------------------------------------------
 

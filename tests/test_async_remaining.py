@@ -64,12 +64,12 @@ def test_update_quietly_saves_without_events(bulletins):
     Bulletin, _, heard = bulletins
 
     async def work():
-        bulletin = await Bulletin.createAsync({"title": "Draft"})
+        bulletin = await Bulletin.create({"title": "Draft"})
         heard.clear()
-        assert await bulletin.updateQuietlyAsync({"title": "Quiet"}) is True
+        assert await bulletin.updateQuietly({"title": "Quiet"}) is True
         assert heard == []
-        assert (await Bulletin.findAsync(bulletin.id)).title == "Quiet"
-        await bulletin.updateAsync({"title": "Loud"})
+        assert (await Bulletin.find(bulletin.id)).title == "Quiet"
+        await bulletin.update({"title": "Loud"})
         assert heard == ["saving", "updating", "updated", "saved"]
     run(work())
 
@@ -78,13 +78,13 @@ def test_increment_and_decrement_quietly(bulletins):
     Bulletin, _, heard = bulletins
 
     async def work():
-        bulletin = await Bulletin.createAsync({"title": "Counted"})
+        bulletin = await Bulletin.create({"title": "Counted"})
         heard.clear()
-        assert await bulletin.incrementQuietlyAsync("views", 5) == 1
-        assert await bulletin.decrementQuietlyAsync("views", 2, {"title": "Counted twice"}) == 1
+        assert await bulletin.incrementQuietly("views", 5) == 1
+        assert await bulletin.decrementQuietly("views", 2, {"title": "Counted twice"}) == 1
         assert heard == []
         assert bulletin.views == 3 and bulletin.title == "Counted twice"
-        fresh = await Bulletin.findAsync(bulletin.id)
+        fresh = await Bulletin.find(bulletin.id)
         assert fresh.views == 3 and fresh.title == "Counted twice"
     run(work())
 
@@ -93,14 +93,14 @@ def test_touch_quietly(bulletins):
     Bulletin, _, heard = bulletins
 
     async def work():
-        bulletin = await Bulletin.createAsync({"title": "Stamped"})
-        await DB.table("bulletins").updateAsync({"updated_at": "2000-01-01 00:00:00", "checked_at": None})
-        await bulletin.refreshAsync()
+        bulletin = await Bulletin.create({"title": "Stamped"})
+        await DB.table("bulletins").update({"updated_at": "2000-01-01 00:00:00", "checked_at": None})
+        await bulletin.refresh()
         heard.clear()
-        assert await bulletin.touchQuietlyAsync() is True
-        assert await bulletin.touchQuietlyAsync("checked_at") is True
+        assert await bulletin.touchQuietly() is True
+        assert await bulletin.touchQuietly("checked_at") is True
         assert heard == []
-        row = await DB.table("bulletins").firstAsync()
+        row = await DB.table("bulletins").first()
         assert row["updated_at"] != "2000-01-01 00:00:00" and row["checked_at"] is not None
     run(work())
 
@@ -109,22 +109,22 @@ def test_delete_restore_and_force_delete_quietly(bulletins):
     Bulletin, _, heard = bulletins
 
     async def work():
-        bulletin = await Bulletin.createAsync({"title": "Binned"})
+        bulletin = await Bulletin.create({"title": "Binned"})
         heard.clear()
-        assert await bulletin.deleteQuietlyAsync() is True
-        assert bulletin.trashed() and await Bulletin.countAsync() == 0
-        assert await bulletin.restoreQuietlyAsync() is True
-        assert not bulletin.trashed() and await Bulletin.countAsync() == 1
-        assert await bulletin.forceDeleteQuietlyAsync() is True
-        assert bulletin.exists is False and await Bulletin.withTrashed().countAsync() == 0
+        assert await bulletin.deleteQuietly() is True
+        assert bulletin.trashed() and await Bulletin.count() == 0
+        assert await bulletin.restoreQuietly() is True
+        assert not bulletin.trashed() and await Bulletin.count() == 1
+        assert await bulletin.forceDeleteQuietly() is True
+        assert bulletin.exists is False and await Bulletin.withTrashed().count() == 0
         assert heard == []
-        assert await bulletin.forceDeleteQuietlyAsync() is None        # already gone, as forceDelete() answers
+        assert await bulletin.forceDeleteQuietly() is None        # already gone, as forceDelete() answers
 
-        loud = await Bulletin.createAsync({"title": "Loud"})
+        loud = await Bulletin.create({"title": "Loud"})
         heard.clear()
-        await loud.deleteAsync()
-        await loud.restoreAsync()
-        await loud.forceDeleteAsync()
+        await loud.delete()
+        await loud.restore()
+        await loud.forceDelete()
         assert heard == ["deleting", "trashed", "deleted", "restoring", "saving", "updating", "updated", "saved",
                          "restored", "forceDeleting", "forceDeleted"]
     run(work())
@@ -134,10 +134,10 @@ def test_quiet_writes_mute_only_their_own_call(bulletins):
     Bulletin, _, heard = bulletins
 
     async def work():
-        bulletin = await Bulletin.createAsync({"title": "Once"})
-        await bulletin.updateQuietlyAsync({"title": "Twice"})
+        bulletin = await Bulletin.create({"title": "Once"})
+        await bulletin.updateQuietly({"title": "Twice"})
         heard.clear()
-        await bulletin.updateAsync({"title": "Thrice"})
+        await bulletin.update({"title": "Thrice"})
         return list(heard)
     assert run(work()) == ["saving", "updating", "updated", "saved"]
 
@@ -165,19 +165,19 @@ def test_without_touching_async_leaves_the_owner_alone(fileDatabase):  # noqa: F
         topic = BelongsTo("Topic")
 
     async def work():
-        topic = await Topic.createAsync({"title": "Async"})
-        await DB.table("topics").updateAsync({"updated_at": "2000-01-01 00:00:00"})
+        topic = await Topic.create({"title": "Async"})
+        await DB.table("topics").update({"updated_at": "2000-01-01 00:00:00"})
 
         async def answer():
-            return await Answer.createAsync({"topic_id": topic.id, "body": "quiet"})
-        created = await Model.withoutTouchingAsync(answer)
+            return await Answer.create({"topic_id": topic.id, "body": "quiet"})
+        created = await Model.withoutTouching(answer)
         assert created.exists
-        untouched = await DB.table("topics").valueAsync("updated_at")
-        await Model.withoutTouchingOnAsync([Topic], lambda: Answer.createAsync({"topic_id": topic.id, "body": "also quiet"}))
-        stillUntouched = await DB.table("topics").valueAsync("updated_at")
+        untouched = await DB.table("topics").value("updated_at")
+        await Model.withoutTouchingOn([Topic], lambda: Answer.create({"topic_id": topic.id, "body": "also quiet"}))
+        stillUntouched = await DB.table("topics").value("updated_at")
         assert not Model.isIgnoringTouch(Topic)
-        await Answer.createAsync({"topic_id": topic.id, "body": "loud"})
-        touched = await DB.table("topics").valueAsync("updated_at")
+        await Answer.create({"topic_id": topic.id, "body": "loud"})
+        touched = await DB.table("topics").value("updated_at")
         return untouched, stillUntouched, touched
     untouched, stillUntouched, touched = run(work())
     assert untouched == stillUntouched == "2000-01-01 00:00:00"
@@ -189,10 +189,10 @@ def test_without_touching_async_leaves_the_owner_alone(fileDatabase):  # noqa: F
 
 def seedReactions(Bulletin, Reaction):
     async def seed():
-        voted = await Bulletin.createAsync({"title": "Voted"})
-        quiet = await Bulletin.createAsync({"title": "Quiet"})
+        voted = await Bulletin.create({"title": "Voted"})
+        quiet = await Bulletin.create({"title": "Quiet"})
         for votes in (2, 5, 8):
-            await Reaction.createAsync({"bulletin_id": voted.id, "votes": votes})
+            await Reaction.create({"bulletin_id": voted.id, "votes": votes})
         return voted, quiet
     return seed()
 
@@ -202,17 +202,17 @@ def test_model_load_aggregates(bulletins):
 
     async def work():
         voted, quiet = await seedReactions(Bulletin, Reaction)
-        assert await voted.loadSumAsync("reactions", "votes") is voted
-        await voted.loadAvgAsync("reactions", "votes")
-        await voted.loadMinAsync("reactions", "votes")
-        await voted.loadMaxAsync("reactions", "votes")
-        await voted.loadExistsAsync("reactions")
-        await voted.loadAggregateAsync("reactions", "votes", "count")
+        assert await voted.loadSum("reactions", "votes") is voted
+        await voted.loadAvg("reactions", "votes")
+        await voted.loadMin("reactions", "votes")
+        await voted.loadMax("reactions", "votes")
+        await voted.loadExists("reactions")
+        await voted.loadAggregate("reactions", "votes", "count")
         assert voted.reactions_sum_votes == 15 and voted.reactions_avg_votes == 5
         assert voted.reactions_min_votes == 2 and voted.reactions_max_votes == 8
         assert voted.reactions_exists is True and voted.reactions_count_votes == 3
-        await quiet.loadSumAsync("reactions", "votes")
-        await quiet.loadExistsAsync("reactions")
+        await quiet.loadSum("reactions", "votes")
+        await quiet.loadExists("reactions")
         assert quiet.reactions_sum_votes is None and quiet.reactions_exists is False
         assert quiet.isClean()
     run(work())
@@ -223,7 +223,7 @@ def test_model_load_aggregate_with_a_constraint(bulletins):
 
     async def work():
         voted, _ = await seedReactions(Bulletin, Reaction)
-        await voted.loadSumAsync({"reactions": lambda query: query.where("votes", ">", 3)}, "votes")
+        await voted.loadSum({"reactions": lambda query: query.where("votes", ">", 3)}, "votes")
         return voted.reactions_sum_votes
     assert run(work()) == 13
 
@@ -233,20 +233,20 @@ def test_collection_load_aggregates(bulletins):
 
     async def work():
         await seedReactions(Bulletin, Reaction)
-        found = await Bulletin.orderBy("id").getAsync()
-        assert await found.loadSumAsync("reactions", "votes") is found
-        await found.loadAvgAsync("reactions", "votes")
-        await found.loadMinAsync("reactions", "votes")
-        await found.loadMaxAsync("reactions", "votes")
-        await found.loadExistsAsync("reactions")
+        found = await Bulletin.orderBy("id").get()
+        assert await found.loadSum("reactions", "votes") is found
+        await found.loadAvg("reactions", "votes")
+        await found.loadMin("reactions", "votes")
+        await found.loadMax("reactions", "votes")
+        await found.loadExists("reactions")
         assert [bulletin.reactions_sum_votes for bulletin in found] == [15, None]
         assert [bulletin.reactions_avg_votes for bulletin in found] == [5, None]
         assert [bulletin.reactions_min_votes for bulletin in found] == [2, None]
         assert [bulletin.reactions_max_votes for bulletin in found] == [8, None]
         assert [bulletin.reactions_exists for bulletin in found] == [True, False]
-        sync = Bulletin.orderBy("id").get().loadSum("reactions", "votes").loadExists("reactions")
-        assert [(bulletin.reactions_sum_votes, bulletin.reactions_exists) for bulletin in sync] == [(15, True), (None, False)]
     run(work())
+    sync = Bulletin.orderBy("id").get().loadSum("reactions", "votes").loadExists("reactions")
+    assert [(bulletin.reactions_sum_votes, bulletin.reactions_exists) for bulletin in sync] == [(15, True), (None, False)]
 
 
 def test_collection_fresh(bulletins):
@@ -254,17 +254,17 @@ def test_collection_fresh(bulletins):
 
     async def work():
         voted, quiet = await seedReactions(Bulletin, Reaction)
-        third = await Bulletin.createAsync({"title": "Third"})
-        held = await Bulletin.orderByDesc("id").getAsync()
-        await DB.table("bulletins").where("id", voted.id).updateAsync({"title": "Renamed"})
-        await quiet.deleteAsync()
-        fresh = await held.freshAsync()
+        third = await Bulletin.create({"title": "Third"})
+        held = await Bulletin.orderByDesc("id").get()
+        await DB.table("bulletins").where("id", voted.id).update({"title": "Renamed"})
+        await quiet.delete()
+        fresh = await held.fresh()
         assert [bulletin.title for bulletin in fresh] == ["Third", "Renamed"]
         assert [bulletin.title for bulletin in held] == ["Third", "Quiet", "Voted"]     # the old ones are untouched
-        withReactions = await held.freshAsync("reactions")
+        withReactions = await held.fresh("reactions")
         assert withReactions[1].relationLoaded("reactions") and len(withReactions[1].reactions) == 3
-        assert [bulletin.id for bulletin in held.fresh()] == [third.id, voted.id]
-        assert list(await type(held)([]).freshAsync()) == []
+        assert [bulletin.id for bulletin in await held.fresh()] == [third.id, voted.id]
+        assert list(await type(held)([]).fresh()) == []
     run(work())
 
 
@@ -275,14 +275,15 @@ def test_resolve_route_binding(asyncBlog):
     User = asyncBlog["User"]
 
     async def work():
-        ada = await User.createAsync({"name": "Ada", "email": "ada@example.com"})
-        assert (await User.resolveRouteBindingAsync(ada.id)).name == "Ada"
-        assert (await User.resolveRouteBindingAsync(str(ada.id))).id == ada.id
-        assert (await User.resolveRouteBindingAsync("ada@example.com", "email")).id == ada.id
-        assert await User.resolveRouteBindingAsync(99) is None
-        assert await User.resolveRouteBindingAsync("nobody@example.com", "email") is None
-        assert User.resolveRouteBinding("ada@example.com", "email").id == ada.id
-    run(work())
+        ada = await User.create({"name": "Ada", "email": "ada@example.com"})
+        assert (await User.resolveRouteBinding(ada.id)).name == "Ada"
+        assert (await User.resolveRouteBinding(str(ada.id))).id == ada.id
+        assert (await User.resolveRouteBinding("ada@example.com", "email")).id == ada.id
+        assert await User.resolveRouteBinding(99) is None
+        assert await User.resolveRouteBinding("nobody@example.com", "email") is None
+        return ada
+    ada = run(work())
+    assert User.resolveRouteBinding("ada@example.com", "email").id == ada.id
 
 
 def test_resolve_route_binding_refuses_a_malformed_uuid(fileDatabase):  # noqa: F811
@@ -295,12 +296,12 @@ def test_resolve_route_binding_refuses_a_malformed_uuid(fileDatabase):  # noqa: 
         guarded = []
 
     async def work():
-        voucher = await Voucher.createAsync({"name": "api"})
+        voucher = await Voucher.create({"name": "api"})
         DB.enableQueryLog()
         DB.flushQueryLog()
-        assert await Voucher.resolveRouteBindingAsync("not-a-uuid") is None
+        assert await Voucher.resolveRouteBinding("not-a-uuid") is None
         assert DB.getQueryLog() == []                  # answered without asking the database
-        assert (await Voucher.resolveRouteBindingAsync(voucher.id)).name == "api"
+        assert (await Voucher.resolveRouteBinding(voucher.id)).name == "api"
     run(work())
 
 
@@ -333,25 +334,26 @@ def people(fileDatabase):  # noqa: F811
 
 def test_implode(people):
     async def work():
-        assert await DB.table("people").orderBy("id").implodeAsync("name", ", ") == "Ada, Bob, Cy, Dee, Eve"
-        assert await DB.table("people").where("age", ">", 40).orderBy("id").implodeAsync("age") == "4152"
-        assert await DB.table("people").where("age", ">", 99).implodeAsync("name", ", ") == ""
+        assert await DB.table("people").orderBy("id").implode("name", ", ") == "Ada, Bob, Cy, Dee, Eve"
+        assert await DB.table("people").where("age", ">", 40).orderBy("id").implode("age") == "4152"
+        assert await DB.table("people").where("age", ">", 99).implode("name", ", ") == ""
     run(work())
 
 
 def test_explain(people):
     async def work():
         query = DB.table("people").where("email", "ada@example.com")
-        plan = await query.explainAsync()
+        plan = await query.explain()
         assert plan and "detail" in plan[0]
-        assert list(plan) == list(DB.table("people").where("email", "ada@example.com").explain())
-    run(work())
+        return plan
+    plan = run(work())
+    assert list(plan) == list(DB.table("people").where("email", "ada@example.com").explain())
 
 
 def test_chunk_by_id_desc(people):
     async def work():
         pages = []
-        assert await DB.table("people").chunkByIdDescAsync(2, lambda rows, page: pages.append(
+        assert await DB.table("people").chunkByIdDesc(2, lambda rows, page: pages.append(
             (page, [row["id"] for row in rows]))) is True
         assert pages == [(1, [5, 4]), (2, [3, 2]), (3, [1])]
 
@@ -360,27 +362,27 @@ def test_chunk_by_id_desc(people):
         async def stopAfterOne(rows):
             stopped.append([row["name"] for row in rows])
             return False
-        assert await DB.table("people").where("age", "<", 50).chunkByIdDescAsync(2, stopAfterOne) is False
+        assert await DB.table("people").where("age", "<", 50).chunkByIdDesc(2, stopAfterOne) is False
         assert stopped == [["Eve", "Cy"]]
 
         aliased = []
-        await DB.table("people").select("id as person_id", "name").chunkByIdDescAsync(
+        await DB.table("people").select("id as person_id", "name").chunkByIdDesc(
             3, lambda rows: aliased.append([row["person_id"] for row in rows]), "id", "person_id")
         assert aliased == [[5, 4, 3], [2, 1]]
 
         with pytest.raises(QueryException, match="person_id"):
-            await DB.table("people").select("name").chunkByIdDescAsync(2, lambda rows: None, "id", "person_id")
+            await DB.table("people").select("name").chunkByIdDesc(2, lambda rows: None, "id", "person_id")
     run(work())
 
 
 def test_ordered_chunk_by_id_and_chunk_by_id_agree(people):
     async def work():
         upward, downward = [], []
-        await DB.table("people").orderedChunkByIdAsync(2, lambda rows: upward.append([row["id"] for row in rows]))
-        await DB.table("people").orderedChunkByIdAsync(2, lambda rows: downward.append([row["id"] for row in rows]),
+        await DB.table("people").orderedChunkById(2, lambda rows: upward.append([row["id"] for row in rows]))
+        await DB.table("people").orderedChunkById(2, lambda rows: downward.append([row["id"] for row in rows]),
                                                        descending=True)
         plain = []
-        await DB.table("people").chunkByIdAsync(2, lambda rows: plain.append([row["id"] for row in rows]))
+        await DB.table("people").chunkById(2, lambda rows: plain.append([row["id"] for row in rows]))
         return upward, downward, plain
     upward, downward, plain = run(work())
     assert upward == plain == [[1, 2], [3, 4], [5]]
@@ -392,38 +394,38 @@ def test_model_chunk_by_id_desc_hydrates_and_keeps_scopes(bulletins):
 
     async def work():
         for title in ("One", "Two", "Three", "Four"):
-            await Bulletin.createAsync({"title": title})
-        gone = await Bulletin.where("title", "Two").firstAsync()
-        await gone.deleteAsync()                    # soft deleted, so the global scope leaves it out
+            await Bulletin.create({"title": title})
+        gone = await Bulletin.where("title", "Two").first()
+        await gone.delete()                    # soft deleted, so the global scope leaves it out
         pages = []
-        await Bulletin.query().chunkByIdDescAsync(2, lambda models: pages.append([model.title for model in models]))
+        await Bulletin.query().chunkByIdDesc(2, lambda models: pages.append([model.title for model in models]))
         assert pages == [["Four", "Three"], ["One"]]
-        assert all(isinstance(model, Bulletin) for model in await Bulletin.allAsync())
+        assert all(isinstance(model, Bulletin) for model in await Bulletin.all())
         everything = []
-        await Bulletin.withTrashed().chunkByIdDescAsync(3, lambda models: everything.append(len(models)))
+        await Bulletin.withTrashed().chunkByIdDesc(3, lambda models: everything.append(len(models)))
         assert everything == [3, 1]
     run(work())
 
 
 def test_insert_or_ignore_using(people):
     async def work():
-        await DB.table("archive").insertAsync({"name": "Ada (kept)", "email": "ada@example.com"})
-        copied = await DB.table("archive").insertOrIgnoreUsingAsync(
+        await DB.table("archive").insert({"name": "Ada (kept)", "email": "ada@example.com"})
+        copied = await DB.table("archive").insertOrIgnoreUsing(
             ["name", "email"], DB.table("people").select("name", "email").where("age", "<", 40))
         assert copied == 2                           # Cy and Eve; Ada is already there
-        names = await DB.table("archive").orderBy("id").pluckAsync("name")
+        names = await DB.table("archive").orderBy("id").pluck("name")
         assert list(names) == ["Ada (kept)", "Cy", "Eve"]
-        again = await DB.table("archive").insertOrIgnoreUsingAsync(
+        again = await DB.table("archive").insertOrIgnoreUsing(
             ["name", "email"], lambda query: query.from_("people").select("name", "email"))
-        assert again == 2 and await DB.table("archive").countAsync() == 5
+        assert again == 2 and await DB.table("archive").count() == 5
     run(work())
 
 
 def test_update_from_raises_off_postgres(people):
     async def work():
         with pytest.raises(QueryException, match="updateFrom"):
-            await DB.table("people").join("archive", "archive.email", "=", "people.email").updateFromAsync({"age": 1})
-        assert await DB.table("people").sumAsync("age") == 191
+            await DB.table("people").join("archive", "archive.email", "=", "people.email").updateFrom({"age": 1})
+        assert await DB.table("people").sum("age") == 191
     run(work())
 
 
@@ -433,27 +435,27 @@ def test_update_from_raises_off_postgres(people):
 def test_unprepared_runs_several_statements(fileDatabase):  # noqa: F811
     async def work():
         DB.enableQueryLog()
-        assert await DB.unpreparedAsync("""
+        assert await DB.unprepared("""
             create table notes (id integer primary key, body text);
             insert into notes (body) values ('first; with a semicolon');
             insert into notes (body) values ('100% sure');
         """) is True
-        rows = await DB.table("notes").orderBy("id").pluckAsync("body")
+        rows = await DB.table("notes").orderBy("id").pluck("body")
         assert list(rows) == ["first; with a semicolon", "100% sure"]
         logged = DB.getQueryLog()
         assert "create table notes" in logged[0]["query"] and logged[0]["bindings"] == []
-        assert await DB.connection().unpreparedAsync("delete from notes where body like '100%'") is True
-        assert await DB.table("notes").countAsync() == 1
+        assert await DB.connection().unprepared("delete from notes where body like '100%'") is True
+        assert await DB.table("notes").count() == 1
     run(work())
 
 
 def test_unprepared_errors_carry_the_sql(fileDatabase):  # noqa: F811
     async def work():
         with pytest.raises(QueryException, match="no such table") as caught:
-            await DB.unpreparedAsync("insert into missing (id) values (1)")
+            await DB.unprepared("insert into missing (id) values (1)")
         assert caught.value.sql == "insert into missing (id) values (1)"
         # the connection went back to the pool and still works
-        assert await DB.scalarAsync("select 1") == 1
+        assert await DB.scalar("select 1") == 1
     run(work())
 
 
@@ -462,22 +464,22 @@ def test_unprepared_on_the_in_memory_database():
     DB.configure({"default": "sqlite", "connections": {"sqlite": {"driver": "sqlite", "database": ":memory:"}}})
 
     async def work():
-        await DB.unpreparedAsync("create table notes (id integer primary key, body text); "
+        await DB.unprepared("create table notes (id integer primary key, body text); "
                                  "insert into notes (body) values ('a'); insert into notes (body) values ('b');")
-        return await DB.table("notes").countAsync()
+        return await DB.table("notes").count()
     assert run(work()) == 2
     assert DB.table("notes").count() == 2             # the very same database the sync side reads
 
 
 def test_affecting_statement(people):
     async def work():
-        changed = await DB.affectingStatementAsync("update people set age = age + 1 where age > ?", [35])
+        changed = await DB.affectingStatement("update people set age = age + 1 where age > ?", [35])
         assert changed == 3
-        assert await DB.connection().affectingStatementAsync("delete from people where name = ?", ["Nobody"]) == 0
-        assert await DB.table("people").where("name", "Dee").valueAsync("age") == 53
-        assert DB.affectingStatement("update people set age = ? where name = ?", [1, "Cy"]) == 1
-        assert DB.connection().affectingStatement("delete from people where age = ?", [1]) == 1
+        assert await DB.connection().affectingStatement("delete from people where name = ?", ["Nobody"]) == 0
+        assert await DB.table("people").where("name", "Dee").value("age") == 53
     run(work())
+    assert DB.affectingStatement("update people set age = ? where name = ?", [1, "Cy"]) == 1
+    assert DB.connection().affectingStatement("delete from people where age = ?", [1]) == 1
 
 
 # Relations --------------------------------------------------------------------------------------------------
@@ -512,19 +514,19 @@ def test_sync_with_pivot_values(fileDatabase):  # noqa: F811
     Crew, Duty = makeDuties()
 
     async def work():
-        ada = await Crew.createAsync({"name": "Ada"})
+        ada = await Crew.create({"name": "Ada"})
         for name in ("reader", "writer", "admin"):
-            await Duty.createAsync({"name": name})
-        first = await ada.duties().syncWithPivotValuesAsync([1, 2], {"active": True, "granted_by": "setup"})
+            await Duty.create({"name": name})
+        first = await ada.duties().syncWithPivotValues([1, 2], {"active": True, "granted_by": "setup"})
         assert first == {"attached": [1, 2], "detached": [], "updated": []}
-        second = await ada.duties().syncWithPivotValuesAsync([2, 3], {"active": False, "granted_by": "review"})
+        second = await ada.duties().syncWithPivotValues([2, 3], {"active": False, "granted_by": "review"})
         assert second == {"attached": [3], "detached": [1], "updated": [2]}
-        rows = await DB.table("crew_duty").orderBy("duty_id").getAsync()
+        rows = await DB.table("crew_duty").orderBy("duty_id").get()
         assert [(row["duty_id"], bool(row["active"]), row["granted_by"]) for row in rows] == \
             [(2, False, "review"), (3, False, "review")]
-        kept = await ada.duties().syncWithPivotValuesAsync([1], {"active": True}, detaching=False)
+        kept = await ada.duties().syncWithPivotValues([1], {"active": True}, detaching=False)
         assert kept == {"attached": [1], "detached": [], "updated": []}
-        duties = await ada.duties().orderBy("duties.id").getAsync()
+        duties = await ada.duties().orderBy("duties.id").get()
         assert [(duty.name, bool(duty.pivot.active)) for duty in duties] == [("reader", True), ("writer", False), ("admin", False)]
     run(work())
 
@@ -575,15 +577,15 @@ def test_morph_many_save_sets_the_type(fileDatabase):  # noqa: F811
     _, Resident, Pamphlet, Annotation = makeAnnotations()
 
     async def work():
-        ada = await Resident.createAsync({"realm_id": 1, "name": "Ada"})
-        pamphlet = await Pamphlet.createAsync({"resident_id": ada.id, "title": "On engines"})
-        saved = await pamphlet.annotations().saveAsync(Annotation({"body": "saved through the pamphlet"}))
+        ada = await Resident.create({"realm_id": 1, "name": "Ada"})
+        pamphlet = await Pamphlet.create({"resident_id": ada.id, "title": "On engines"})
+        saved = await pamphlet.annotations().save(Annotation({"body": "saved through the pamphlet"}))
         assert saved.exists and saved.annotatable_type == Pamphlet.getMorphClass() and saved.annotatable_id == pamphlet.id
-        many = await ada.annotations().saveManyAsync([Annotation({"body": "one"}), Annotation({"body": "two"})])
+        many = await ada.annotations().saveMany([Annotation({"body": "one"}), Annotation({"body": "two"})])
         assert [annotation.annotatable_type for annotation in many] == [Resident.getMorphClass()] * 2
-        assert [annotation.body for annotation in await pamphlet.annotations().getAsync()] == ["saved through the pamphlet"]
-        assert [annotation.body for annotation in await ada.annotations().getAsync()] == ["one", "two"]
-        row = await DB.table("annotations").where("id", saved.id).firstAsync()
+        assert [annotation.body for annotation in await pamphlet.annotations().get()] == ["saved through the pamphlet"]
+        assert [annotation.body for annotation in await ada.annotations().get()] == ["one", "two"]
+        row = await DB.table("annotations").where("id", saved.id).first()
         assert row["annotatable_type"] == Pamphlet.getMorphClass()
     run(work())
 
@@ -592,23 +594,23 @@ def test_load_morph(fileDatabase):  # noqa: F811
     Realm, Resident, Pamphlet, Annotation = makeAnnotations()
 
     async def work():
-        land = await Realm.createAsync({"name": "Land"})
-        ada = await Resident.createAsync({"realm_id": land.id, "name": "Ada"})
-        pamphlet = await Pamphlet.createAsync({"resident_id": ada.id, "title": "On engines"})
-        await pamphlet.annotations().createAsync({"body": "on the pamphlet"})
-        await ada.annotations().createAsync({"body": "on Ada"})
-        await Annotation.createAsync({"body": "on nothing"})
+        land = await Realm.create({"name": "Land"})
+        ada = await Resident.create({"realm_id": land.id, "name": "Ada"})
+        pamphlet = await Pamphlet.create({"resident_id": ada.id, "title": "On engines"})
+        await pamphlet.annotations().create({"body": "on the pamphlet"})
+        await ada.annotations().create({"body": "on Ada"})
+        await Annotation.create({"body": "on nothing"})
 
-        annotations = await Annotation.orderBy("id").getAsync()
+        annotations = await Annotation.orderBy("id").get()
         assert not annotations[0].relationLoaded("annotatable")
-        assert await annotations.loadMorphAsync("annotatable", {Pamphlet: "resident", "Resident": ["realm"]}) is annotations
+        assert await annotations.loadMorph("annotatable", {Pamphlet: "resident", "Resident": ["realm"]}) is annotations
         onPamphlet, onAda, onNothing = annotations
         assert onPamphlet.annotatable.relationLoaded("resident") and onPamphlet.annotatable.resident.name == "Ada"
         assert onAda.annotatable.relationLoaded("realm") and onAda.annotatable.realm.name == "Land"
         assert onNothing.annotatable is None
 
-        eager = await Annotation.with_("annotatable").orderBy("id").getAsync()
-        await eager.loadMorphAsync("annotatable", {Pamphlet: ["resident"]})
+        eager = await Annotation.with_("annotatable").orderBy("id").get()
+        await eager.loadMorph("annotatable", {Pamphlet: ["resident"]})
         assert eager[0].annotatable.resident.name == "Ada"
         assert not eager[1].annotatable.relationLoaded("realm")
     run(work())
@@ -628,14 +630,14 @@ def test_database_notification_mark_as_read_and_unread(fileDatabase):  # noqa: F
         table.timestamps()
 
     async def work():
-        await DatabaseNotification.createAsync({"id": "n1", "type": "Welcome", "data": {"hello": "world"}})
-        notification = await DatabaseNotification.findAsync("n1")
+        await DatabaseNotification.create({"id": "n1", "type": "Welcome", "data": {"hello": "world"}})
+        notification = await DatabaseNotification.find("n1")
         assert notification.unread()
-        await notification.markAsReadAsync()
-        assert notification.read() and (await DatabaseNotification.findAsync("n1")).read()
-        stamped = await DB.table("notifications").valueAsync("read_at")
-        await notification.markAsReadAsync()          # already read: left as it is
-        assert await DB.table("notifications").valueAsync("read_at") == stamped
-        await notification.markAsUnreadAsync()
-        assert (await DatabaseNotification.findAsync("n1")).unread()
+        await notification.markAsRead()
+        assert notification.read() and (await DatabaseNotification.find("n1")).read()
+        stamped = await DB.table("notifications").value("read_at")
+        await notification.markAsRead()          # already read: left as it is
+        assert await DB.table("notifications").value("read_at") == stamped
+        await notification.markAsUnread()
+        assert (await DatabaseNotification.find("n1")).unread()
     run(work())

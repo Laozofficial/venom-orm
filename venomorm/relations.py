@@ -25,8 +25,8 @@ instance. Calling `post.comments()` returns the relationship itself, for
 be named by string so files do not need to import each other in a circle.
 
 In async code reading `post.comments` cannot run a query without blocking the event loop, so
-it must be loaded first: `await Post.with_('comments').getAsync()`, `await post.loadAsync('comments')`,
-or asked for directly with `await post.comments().getAsync()`.
+it must be loaded first: `await Post.with_('comments').get()`, `await post.load('comments')`,
+or asked for directly with `await post.comments().get()`.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generic, Self, TypeVar
 from venomorm.casts import now
 from venomorm.collection import Collection
 from venomorm.support import plural, snake
+from venomorm.awaitable import awaitable
 
 if TYPE_CHECKING:
     from venomorm.eloquent import EloquentBuilder
@@ -193,6 +194,7 @@ class RelationMethod(RelationDeclaration):
 _morphMap: dict[str, Any] = {}
 
 
+@awaitable
 class Relation(RelatedQuery[RelatedT]):
     """Base: a query against the related model constrained by one parent.
     HasManyRelation[Comment] in a type hint is a relationship to comments."""
@@ -237,7 +239,7 @@ class Relation(RelatedQuery[RelatedT]):
     def getResults(this) -> Any:
         raise NotImplementedError
 
-    async def getResultsAsync(this) -> Any:
+    async def _getResultsAsync(this) -> Any:
         """What reading the relationship gives, awaited: a Collection, a model or None."""
         raise NotImplementedError
 
@@ -278,10 +280,10 @@ class Relation(RelatedQuery[RelatedT]):
         this._prepareEagerLoad(models, constraint, nested)
         this._matchEager(models, this.eagerResults(), name)
 
-    async def eagerLoadAsync(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
+    async def _eagerLoadAsync(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
         """eagerLoad(), with the one query awaited: the constraints and the matching are the same code."""
         this._prepareEagerLoad(models, constraint, nested)
-        this._matchEager(models, await this.eagerResultsAsync(), name)
+        this._matchEager(models, await this._eagerResultsAsync(), name)
 
     def _prepareEagerLoad(this, models: Collection, constraint: Callable | None, nested: dict) -> None:
         this.addEagerConstraints(models)
@@ -310,20 +312,20 @@ class Relation(RelatedQuery[RelatedT]):
             return query.get()
         return _limitedPerParent(query, partition)
 
-    async def eagerResultsAsync(this) -> Collection:
+    async def _eagerResultsAsync(this) -> Collection:
         query = this.query
         base = query.query
         partition = this.eagerPartitionColumn()
         if partition is None or (base.limitValue is None and not base.offsetValue):
-            return await query.getAsync()
-        return _withoutRowNumbers(await _limitedPerParentQuery(query, partition).getAsync())
+            return await query._getAsync()
+        return _withoutRowNumbers(await _limitedPerParentQuery(query, partition)._getAsync())
 
     def get(this, *columns: Any) -> Collection[RelatedT]:
         return this.query.get(*columns)
 
-    async def getAsync(this, *columns: Any) -> Collection[RelatedT]:
-        """`await post.comments().getAsync()`: the related rows, from a query of its own."""
-        return await this.query.getAsync(*columns)
+    async def _getAsync(this, *columns: Any) -> Collection[RelatedT]:
+        """`await post.comments().get()`: the related rows, from a query of its own."""
+        return await this.query._getAsync(*columns)
 
     def getQuery(this) -> "EloquentBuilder":
         return this.query
@@ -357,6 +359,7 @@ def _keysOf(models: Collection, key: str) -> list[Any]:
     return seen
 
 
+@awaitable
 class HasOneOrMany(Relation[RelatedT]):
     def foreignKey(this) -> str:
         return this.declaration.options.get("foreignKey") or f"{snake(this.parentClass.__name__)}_id"
@@ -421,40 +424,41 @@ class HasOneOrMany(Relation[RelatedT]):
         found.fill(values or {}).save()
         return found
 
-    async def createAsync(this, attributes: dict | None = None) -> RelatedT:
+    async def _createAsync(this, attributes: dict | None = None) -> RelatedT:
         instance = this.make(attributes)
-        await instance.saveAsync()
+        await instance._saveAsync()
         return instance
 
-    async def createManyAsync(this, records: list[dict]) -> Collection[RelatedT]:
-        return Collection([await this.createAsync(record) for record in records])
+    async def _createManyAsync(this, records: list[dict]) -> Collection[RelatedT]:
+        return Collection([await this._createAsync(record) for record in records])
 
-    async def saveAsync(this, model: "Model") -> "Model":
+    async def _saveAsync(this, model: "Model") -> "Model":
         model.setAttribute(this.foreignKey(), this.parent.getAttribute(this.localKey()))
-        await model.saveAsync()
+        await model._saveAsync()
         return model
 
-    async def saveManyAsync(this, models: list["Model"]) -> Collection:
-        return Collection([await this.saveAsync(model) for model in models])
+    async def _saveManyAsync(this, models: list["Model"]) -> Collection:
+        return Collection([await this._saveAsync(model) for model in models])
 
-    async def firstOrCreateAsync(this, attributes: dict, values: dict | None = None) -> RelatedT:
-        found = await this.query.clone().where(attributes).firstAsync()
-        return found if found is not None else await this.createAsync({**attributes, **(values or {})})
+    async def _firstOrCreateAsync(this, attributes: dict, values: dict | None = None) -> RelatedT:
+        found = await this.query.clone().where(attributes)._firstAsync()
+        return found if found is not None else await this._createAsync({**attributes, **(values or {})})
 
-    async def updateOrCreateAsync(this, attributes: dict, values: dict | None = None) -> RelatedT:
-        found = await this.query.clone().where(attributes).firstAsync()
+    async def _updateOrCreateAsync(this, attributes: dict, values: dict | None = None) -> RelatedT:
+        found = await this.query.clone().where(attributes)._firstAsync()
         if found is None:
-            return await this.createAsync({**attributes, **(values or {})})
-        await found.fill(values or {}).saveAsync()
+            return await this._createAsync({**attributes, **(values or {})})
+        await found.fill(values or {})._saveAsync()
         return found
 
 
+@awaitable
 class HasManyRelation(HasOneOrMany[RelatedT]):
     def getResults(this) -> Collection:
         return this.query.get()
 
-    async def getResultsAsync(this) -> Collection:
-        return await this.query.getAsync()
+    async def _getResultsAsync(this) -> Collection:
+        return await this.query._getAsync()
 
     def match(this, models: Collection, results: Collection, name: str) -> None:
         grouped = this._groupResults(results)
@@ -465,6 +469,7 @@ class HasManyRelation(HasOneOrMany[RelatedT]):
         return Collection()
 
 
+@awaitable
 class HasOneRelation(HasOneOrMany[RelatedT]):
     """One related row. Declared with latestOfMany()/oldestOfMany()/ofMany() it picks the
     newest, oldest, largest or smallest of many rows, in SQL, for lazy and eager loads alike."""
@@ -520,8 +525,8 @@ class HasOneRelation(HasOneOrMany[RelatedT]):
     def getResults(this) -> Any:
         return this.query.first() or this._default()
 
-    async def getResultsAsync(this) -> Any:
-        return (await this.query.firstAsync()) or this._default()
+    async def _getResultsAsync(this) -> Any:
+        return (await this.query._firstAsync()) or this._default()
 
     def match(this, models: Collection, results: Collection, name: str) -> None:
         grouped = this._groupResults(results)
@@ -537,6 +542,7 @@ class HasOneRelation(HasOneOrMany[RelatedT]):
         return instance
 
 
+@awaitable
 class BelongsToRelation(Relation[RelatedT]):
     def foreignKey(this) -> str:
         return this.declaration.options.get("foreignKey") or f"{snake(this.declaration.name or this.relatedClass.__name__)}_id"
@@ -562,10 +568,10 @@ class BelongsToRelation(Relation[RelatedT]):
             return this._default()
         return this.query.first() or this._default()
 
-    async def getResultsAsync(this) -> Any:
+    async def _getResultsAsync(this) -> Any:
         if this.parent.getAttribute(this.foreignKey()) is None:
             return this._default()
-        return (await this.query.firstAsync()) or this._default()
+        return (await this.query._firstAsync()) or this._default()
 
     def match(this, models: Collection, results: Collection, name: str) -> None:
         byKey = {related.getAttribute(this.ownerKey()): related for related in results}
@@ -610,6 +616,7 @@ class Pivot:
         return f"Pivot({this.attributes!r})"
 
 
+@awaitable
 class BelongsToManyRelation(Relation[RelatedT]):
     def table(this) -> str:
         if this.declaration.options.get("table"):
@@ -731,8 +738,8 @@ class BelongsToManyRelation(Relation[RelatedT]):
         """sync() with the same pivot values for every id."""
         return this.sync({key: dict(values) for key in this._idsFrom(ids)}, detaching)
 
-    async def syncWithPivotValuesAsync(this, ids: Any, values: dict, detaching: bool = True) -> dict[str, list]:
-        return await this.syncAsync({key: dict(values) for key in this._idsFrom(ids)}, detaching)
+    async def _syncWithPivotValuesAsync(this, ids: Any, values: dict, detaching: bool = True) -> dict[str, list]:
+        return await this._syncAsync({key: dict(values) for key in this._idsFrom(ids)}, detaching)
 
     def _selectWithPivot(this) -> None:
         relatedTable = this.relatedClass.getTable()
@@ -782,14 +789,14 @@ class BelongsToManyRelation(Relation[RelatedT]):
     def get(this, *columns: Any) -> Collection[RelatedT]:
         return this._hydratePivot(this.query.get(*columns))
 
-    async def getAsync(this, *columns: Any) -> Collection[RelatedT]:
-        return this._hydratePivot(await this.query.getAsync(*columns))
+    async def _getAsync(this, *columns: Any) -> Collection[RelatedT]:
+        return this._hydratePivot(await this.query._getAsync(*columns))
 
     def getResults(this) -> Collection:
         return this.get()
 
-    async def getResultsAsync(this) -> Collection:
-        return await this.getAsync()
+    async def _getResultsAsync(this) -> Collection:
+        return await this._getAsync()
 
     def _matchEager(this, models: Collection, results: Collection, name: str) -> None:
         this.match(models, this._hydratePivot(results), name)
@@ -857,7 +864,7 @@ class BelongsToManyRelation(Relation[RelatedT]):
         pivotClass = this.getPivotClass()
         return isinstance(pivotClass, type) and issubclass(pivotClass, Model)
 
-    async def attachAsync(this, ids: Any, attributes: dict | None = None) -> None:
+    async def _attachAsync(this, ids: Any, attributes: dict | None = None) -> None:
         rows = this._attachRows(ids, attributes)
         if not rows:
             return
@@ -866,63 +873,63 @@ class BelongsToManyRelation(Relation[RelatedT]):
                 pivot = this._newPivot(row, exists=False)
                 if await pivot._fireEventAsync("saving") is False or await pivot._fireEventAsync("creating") is False:
                     continue
-                await this.relatedClass.getConnection().table(this.table()).insertAsync(
+                await this.relatedClass.getConnection().table(this.table())._insertAsync(
                     this.getPivotClass()._castForDatabase(dict(pivot.attributes)))
                 await pivot._fireEventAsync("created")
                 await pivot._fireEventAsync("saved")
             return
-        await this.relatedClass.getConnection().table(this.table()).insertAsync(rows)
+        await this.relatedClass.getConnection().table(this.table())._insertAsync(rows)
 
-    async def detachAsync(this, ids: Any = None) -> int:
+    async def _detachAsync(this, ids: Any = None) -> int:
         query = this._pivotQuery()
         if ids is not None:
             query.whereIn(this.relatedPivotKey(), list(this._idsFrom(ids).keys()))
-        return await query.deleteAsync()
+        return await query._deleteAsync()
 
-    async def syncAsync(this, ids: Any, detaching: bool = True) -> dict[str, list]:
+    async def _syncAsync(this, ids: Any, detaching: bool = True) -> dict[str, list]:
         wanted = this._idsFrom(ids)
-        current = set(await this._pivotQuery().pluckAsync(this.relatedPivotKey()))
+        current = set(await this._pivotQuery()._pluckAsync(this.relatedPivotKey()))
         changes: dict[str, list] = {"attached": [], "detached": [], "updated": []}
         toDetach = [relatedId for relatedId in current if relatedId not in wanted]
         if detaching and toDetach:
-            await this.detachAsync(toDetach)
+            await this._detachAsync(toDetach)
             changes["detached"] = toDetach
         for relatedId, extra in wanted.items():
             if relatedId not in current:
-                await this.attachAsync({relatedId: extra})
+                await this._attachAsync({relatedId: extra})
                 changes["attached"].append(relatedId)
             elif extra:
-                await this._pivotQuery().where(this.relatedPivotKey(), relatedId).updateAsync(extra)
+                await this._pivotQuery().where(this.relatedPivotKey(), relatedId)._updateAsync(extra)
                 changes["updated"].append(relatedId)
         return changes
 
-    async def syncWithoutDetachingAsync(this, ids: Any) -> dict[str, list]:
-        return await this.syncAsync(ids, detaching=False)
+    async def _syncWithoutDetachingAsync(this, ids: Any) -> dict[str, list]:
+        return await this._syncAsync(ids, detaching=False)
 
-    async def toggleAsync(this, ids: Any) -> dict[str, list]:
+    async def _toggleAsync(this, ids: Any) -> dict[str, list]:
         wanted = this._idsFrom(ids)
-        current = set(await this._pivotQuery().pluckAsync(this.relatedPivotKey()))
+        current = set(await this._pivotQuery()._pluckAsync(this.relatedPivotKey()))
         changes: dict[str, list] = {"attached": [], "detached": []}
         for relatedId, extra in wanted.items():
             if relatedId in current:
-                await this.detachAsync(relatedId)
+                await this._detachAsync(relatedId)
                 changes["detached"].append(relatedId)
             else:
-                await this.attachAsync({relatedId: extra})
+                await this._attachAsync({relatedId: extra})
                 changes["attached"].append(relatedId)
         return changes
 
-    async def updateExistingPivotAsync(this, relatedId: Any, attributes: dict) -> int:
-        return await this._pivotQuery().where(this.relatedPivotKey(), relatedId).updateAsync(attributes)
+    async def _updateExistingPivotAsync(this, relatedId: Any, attributes: dict) -> int:
+        return await this._pivotQuery().where(this.relatedPivotKey(), relatedId)._updateAsync(attributes)
 
-    async def createAsync(this, attributes: dict | None = None, pivot: dict | None = None) -> RelatedT:
-        instance = await this.relatedClass.createAsync(attributes or {})
-        await this.attachAsync(instance.getKey(), pivot)
+    async def _createAsync(this, attributes: dict | None = None, pivot: dict | None = None) -> RelatedT:
+        instance = await this.relatedClass._createAsync(attributes or {})
+        await this._attachAsync(instance.getKey(), pivot)
         return instance
 
-    async def saveAsync(this, model: "Model", pivot: dict | None = None) -> "Model":
-        await model.saveAsync()
-        await this.attachAsync(model.getKey(), pivot)
+    async def _saveAsync(this, model: "Model", pivot: dict | None = None) -> "Model":
+        await model._saveAsync()
+        await this._attachAsync(model.getKey(), pivot)
         return model
 
     def _morphPivotAttributes(this) -> dict[str, Any]:
@@ -984,6 +991,7 @@ class BelongsToManyRelation(Relation[RelatedT]):
 # Has-one-through and has-many-through ----------------------------------------
 
 
+@awaitable
 class HasManyThroughRelation(Relation[RelatedT]):
     """Rows of a distant model reached through an intermediate one: a Country has many Posts
     through its Users. Keys, all optional:
@@ -1057,8 +1065,8 @@ class HasManyThroughRelation(Relation[RelatedT]):
         this._takeThroughKey(results)
         return results
 
-    async def getAsync(this, *columns: Any) -> Collection[RelatedT]:
-        results = await this.query.getAsync(*columns)
+    async def _getAsync(this, *columns: Any) -> Collection[RelatedT]:
+        results = await this.query._getAsync(*columns)
         this._takeThroughKey(results)
         return results
 
@@ -1068,8 +1076,8 @@ class HasManyThroughRelation(Relation[RelatedT]):
             this._takeThroughKey(Collection([found]))
         return found
 
-    async def firstAsync(this, *columns: Any) -> RelatedT | None:
-        found = await this.query.firstAsync(*columns)
+    async def _firstAsync(this, *columns: Any) -> RelatedT | None:
+        found = await this.query._firstAsync(*columns)
         if found is not None:
             this._takeThroughKey(Collection([found]))
         return found
@@ -1077,8 +1085,8 @@ class HasManyThroughRelation(Relation[RelatedT]):
     def getResults(this) -> Collection:
         return this.get()
 
-    async def getResultsAsync(this) -> Any:
-        return await this.getAsync()
+    async def _getResultsAsync(this) -> Any:
+        return await this._getAsync()
 
     def _matchEager(this, models: Collection, results: Collection, name: str) -> None:
         keys = this._takeThroughKey(results)
@@ -1095,14 +1103,15 @@ class HasManyThroughRelation(Relation[RelatedT]):
         return Collection()
 
 
+@awaitable
 class HasOneThroughRelation(HasManyThroughRelation[RelatedT]):
     """One distant row: a Mechanic has one car Owner through the Car."""
 
     def getResults(this) -> Any:
         return this.first()
 
-    async def getResultsAsync(this) -> Any:
-        return await this.firstAsync()
+    async def _getResultsAsync(this) -> Any:
+        return await this._firstAsync()
 
     def matchGrouped(this, models: Collection, grouped: dict[Any, Collection], name: str) -> None:
         for model in models:
@@ -1116,6 +1125,7 @@ class HasOneThroughRelation(HasManyThroughRelation[RelatedT]):
 # Polymorphic one-to-one and one-to-many --------------------------------------
 
 
+@awaitable
 class MorphOneOrMany(HasOneOrMany[RelatedT]):
     """The parent side of a polymorphic relation: rows whose `{name}_id` and `{name}_type`
     point at this model. Options: type, id (column names), localKey."""
@@ -1163,9 +1173,9 @@ class MorphOneOrMany(HasOneOrMany[RelatedT]):
         model.setAttribute(this.morphType(), this.morphClass())
         return super().save(model)
 
-    async def saveAsync(this, model: "Model") -> "Model":
+    async def _saveAsync(this, model: "Model") -> "Model":
         model.setAttribute(this.morphType(), this.morphClass())
-        return await super().saveAsync(model)
+        return await super()._saveAsync(model)
 
 
 class MorphManyRelation(MorphOneOrMany[RelatedT], HasManyRelation[RelatedT]):
@@ -1176,6 +1186,7 @@ class MorphOneRelation(MorphOneOrMany[RelatedT], HasOneRelation[RelatedT]):
     pass
 
 
+@awaitable
 class MorphToRelation(Relation[RelatedT]):
     """The child side of a polymorphic relation: the model named by `{name}_type` with the
     key in `{name}_id`. Options: type, id (column names), ownerKey."""
@@ -1209,10 +1220,10 @@ class MorphToRelation(Relation[RelatedT]):
             return None
         return this.query.first()
 
-    async def getResultsAsync(this) -> Any:
+    async def _getResultsAsync(this) -> Any:
         if this.query is None or this.parent.getAttribute(this.foreignKey()) is None:
             return None
-        return await this.query.firstAsync()
+        return await this.query._firstAsync()
 
     def eagerLoad(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
         found: dict[tuple[str, Any], "Model"] = {}
@@ -1221,10 +1232,10 @@ class MorphToRelation(Relation[RelatedT]):
                 found[(typeValue, related.getAttribute(this.ownerKey(relatedClass)))] = related
         this._matchFound(models, found, name)
 
-    async def eagerLoadAsync(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
+    async def _eagerLoadAsync(this, models: Collection, name: str, constraint: Callable | None, nested: dict) -> None:
         found: dict[tuple[str, Any], "Model"] = {}
         for typeValue, relatedClass, query in this._queriesByType(models, constraint, nested):
-            for related in await query.getAsync():
+            for related in await query._getAsync():
                 found[(typeValue, related.getAttribute(this.ownerKey(relatedClass)))] = related
         this._matchFound(models, found, name)
 

@@ -12,8 +12,8 @@
     post = Post.findOrFail(1)
     post.update({'title': 'New'})
 
-    post = await Post.findOrFailAsync(1)      # the same, in async code
-    await post.saveAsync()
+    post = await Post.findOrFail(1)      # the same, in async code
+    await post.save()
 
 A model is a dict of attributes with behaviour around it. Reading `post.title`
 reads the attribute (through its cast and accessor); reading `post.comments`
@@ -56,6 +56,7 @@ from venomorm.relations import (
     currentRelation,
 )
 from venomorm.support import plural, snake
+from venomorm.awaitable import awaitable
 
 if TYPE_CHECKING:
     from venomorm.relations import (
@@ -219,11 +220,7 @@ _QUERY_ENDINGS = {
     "get", "first", "firstOrFail", "firstWhere", "find", "findOrFail", "findMany", "count", "exists",
     "doesntExist", "sum", "avg", "average", "min", "max", "pluck", "value", "paginate", "simplePaginate",
     "all", "toArray", "toDict", "toSql", "create", "createMany", "make", "save", "saveMany", "delete",
-    "update", "attach", "detach", "sync", "toggle", "chunk", "each", "cursor", "lazy", "getResults",
-    "getAsync", "firstAsync", "firstOrFailAsync", "findAsync", "findOrFailAsync", "countAsync", "existsAsync",
-    "sumAsync", "avgAsync", "minAsync", "maxAsync", "pluckAsync", "valueAsync", "paginateAsync",
-    "simplePaginateAsync", "createAsync", "saveAsync", "deleteAsync", "updateAsync", "attachAsync", "detachAsync",
-    "syncAsync", "toggleAsync", "chunkAsync", "cursorAsync", "lazyAsync", "getResultsAsync",
+    "update", "attach", "detach", "sync", "toggle", "chunk", "each", "cursor", "lazy", "getResults",
 }
 
 
@@ -276,6 +273,7 @@ def _allClassAttributes(cls: type) -> dict[str, Any]:
     return collected
 
 
+@awaitable
 class Model(metaclass=ModelMeta):
     # Configuration a subclass may override, named as Laravel names them
     table: ClassVar[str | None] = None
@@ -492,38 +490,38 @@ class Model(metaclass=ModelMeta):
         return cls.query().findOrFail(key, *columns)
 
     @classmethod
-    async def allAsync(cls, *columns: Any) -> Collection[Self]:
-        return await cls.query().getAsync(*columns)
+    async def _allAsync(cls, *columns: Any) -> Collection[Self]:
+        return await cls.query()._getAsync(*columns)
 
     @classmethod
-    async def createAsync(cls, attributes: dict[str, Any] | None = None) -> Self:
-        return await cls.query().createAsync(attributes)
-
-    @overload
-    @classmethod
-    async def findAsync(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
-    @overload
-    @classmethod
-    async def findAsync(cls, key: Any, *columns: Any) -> Self | None: ...
-    @classmethod
-    async def findAsync(cls, key: Any, *columns: Any) -> Any:
-        return await cls.query().findAsync(key, *columns)
+    async def _createAsync(cls, attributes: dict[str, Any] | None = None) -> Self:
+        return await cls.query()._createAsync(attributes)
 
     @overload
     @classmethod
-    async def findOrFailAsync(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
+    async def _findAsync(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
     @overload
     @classmethod
-    async def findOrFailAsync(cls, key: Any, *columns: Any) -> Self: ...
+    async def _findAsync(cls, key: Any, *columns: Any) -> Self | None: ...
     @classmethod
-    async def findOrFailAsync(cls, key: Any, *columns: Any) -> Any:
-        return await cls.query().findOrFailAsync(key, *columns)
+    async def _findAsync(cls, key: Any, *columns: Any) -> Any:
+        return await cls.query()._findAsync(key, *columns)
+
+    @overload
+    @classmethod
+    async def _findOrFailAsync(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
+    @overload
+    @classmethod
+    async def _findOrFailAsync(cls, key: Any, *columns: Any) -> Self: ...
+    @classmethod
+    async def _findOrFailAsync(cls, key: Any, *columns: Any) -> Any:
+        return await cls.query()._findOrFailAsync(key, *columns)
 
     @classmethod
-    async def destroyAsync(cls, ids: Any) -> int:
+    async def _destroyAsync(cls, ids: Any) -> int:
         count = 0
-        for model in await cls.query().whereIn(cls.getQualifiedKeyName(), cls._keysToDestroy(ids)).getAsync():
-            if await model.deleteAsync():
+        for model in await cls.query().whereIn(cls.getQualifiedKeyName(), cls._keysToDestroy(ids))._getAsync():
+            if await model._deleteAsync():
                 count += 1
         return count
 
@@ -1037,9 +1035,9 @@ class Model(metaclass=ModelMeta):
         return query.first() if query is not None else None
 
     @classmethod
-    async def resolveRouteBindingAsync(cls, value: Any, field: str | None = None) -> Self | None:
+    async def _resolveRouteBindingAsync(cls, value: Any, field: str | None = None) -> Self | None:
         query = cls._routeBindingQuery(value, field)
-        return await query.firstAsync() if query is not None else None
+        return await query._firstAsync() if query is not None else None
 
     @classmethod
     def _routeBindingQuery(cls, value: Any, field: str | None) -> EloquentBuilder[Self] | None:
@@ -1322,7 +1320,7 @@ class Model(metaclass=ModelMeta):
     # deletes and events are shared. Each query is awaited, and so is every listener, observer or
     # on* hook written as `async def`.
 
-    async def saveAsync(this) -> bool:
+    async def _saveAsync(this) -> bool:
         this.__dict__["_loadedAsync"] = True
         if await this._fireEventAsync("saving") is False:
             return False
@@ -1333,36 +1331,36 @@ class Model(metaclass=ModelMeta):
         if saved:
             await this._fireEventAsync("saved")
             if type(this).touches and not Model.isIgnoringTouch(type(this)):
-                await this.touchOwnersAsync()
+                await this._touchOwnersAsync()
             this.syncOriginal()
         return saved
 
-    async def saveQuietlyAsync(this) -> bool:
-        return await Model.withoutEventsAsync(this.saveAsync)
+    async def _saveQuietlyAsync(this) -> bool:
+        return await Model._withoutEventsAsync(this._saveAsync)
 
-    async def updateQuietlyAsync(this, attributes: dict[str, Any] | None = None) -> bool:
-        return await Model.withoutEventsAsync(lambda: this.updateAsync(attributes))
+    async def _updateQuietlyAsync(this, attributes: dict[str, Any] | None = None) -> bool:
+        return await Model._withoutEventsAsync(lambda: this._updateAsync(attributes))
 
-    async def deleteQuietlyAsync(this) -> bool | None:
-        return await Model.withoutEventsAsync(this.deleteAsync)
+    async def _deleteQuietlyAsync(this) -> bool | None:
+        return await Model._withoutEventsAsync(this._deleteAsync)
 
-    async def forceDeleteQuietlyAsync(this) -> bool | None:
-        return await Model.withoutEventsAsync(this.forceDeleteAsync)
+    async def _forceDeleteQuietlyAsync(this) -> bool | None:
+        return await Model._withoutEventsAsync(this._forceDeleteAsync)
 
-    async def restoreQuietlyAsync(this) -> bool:
-        return await Model.withoutEventsAsync(this.restoreAsync)
+    async def _restoreQuietlyAsync(this) -> bool:
+        return await Model._withoutEventsAsync(this._restoreAsync)
 
-    async def touchQuietlyAsync(this, attribute: str | None = None) -> bool:
-        return await Model.withoutEventsAsync(lambda: this.touchAsync(attribute))
+    async def _touchQuietlyAsync(this, attribute: str | None = None) -> bool:
+        return await Model._withoutEventsAsync(lambda: this._touchAsync(attribute))
 
-    async def incrementQuietlyAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
-        return await Model.withoutEventsAsync(lambda: this.incrementAsync(column, amount, extra))
+    async def _incrementQuietlyAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await Model._withoutEventsAsync(lambda: this._incrementAsync(column, amount, extra))
 
-    async def decrementQuietlyAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
-        return await Model.withoutEventsAsync(lambda: this.decrementAsync(column, amount, extra))
+    async def _decrementQuietlyAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await Model._withoutEventsAsync(lambda: this._decrementAsync(column, amount, extra))
 
     @staticmethod
-    async def withoutEventsAsync(callback: Callable[[], Any]) -> Any:
+    async def _withoutEventsAsync(callback: Callable[[], Any]) -> Any:
         """Model.withoutEvents() for async code: the callback (sync or async) runs, and is awaited,
         with every model event muted for this task."""
         token = _eventsMuted.set(True)
@@ -1372,12 +1370,12 @@ class Model(metaclass=ModelMeta):
             _eventsMuted.reset(token)
 
     @staticmethod
-    async def withoutTouchingAsync(callback: Callable[[], Any]) -> Any:
+    async def _withoutTouchingAsync(callback: Callable[[], Any]) -> Any:
         """Model.withoutTouching() for async code: saves inside the callback, awaited, touch no owner."""
-        return await Model.withoutTouchingOnAsync([Model], callback)
+        return await Model._withoutTouchingOnAsync([Model], callback)
 
     @staticmethod
-    async def withoutTouchingOnAsync(models: list[type], callback: Callable[[], Any]) -> Any:
+    async def _withoutTouchingOnAsync(models: list[type], callback: Callable[[], Any]) -> Any:
         token = _touchesIgnored.set(_touchesIgnored.get() + tuple(models))
         try:
             return await settle(callback())
@@ -1391,9 +1389,9 @@ class Model(metaclass=ModelMeta):
             return False
         query, values, getsId = this._insertInstruction()
         if getsId:
-            this.attributes[this.primaryKey] = await query.insertGetIdAsync(values, this.primaryKey)
+            this.attributes[this.primaryKey] = await query._insertGetIdAsync(values, this.primaryKey)
         else:
-            await query.insertAsync(values)
+            await query._insertAsync(values)
         this._markInserted()
         await this._fireEventAsync("created")
         return True
@@ -1405,93 +1403,93 @@ class Model(metaclass=ModelMeta):
         if await this._fireEventAsync("updating") is False:
             return False
         dirty = this._stampForUpdate(dirty)
-        await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this._originalKey()).updateAsync(dirty)
+        await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this._originalKey())._updateAsync(dirty)
         object.__setattr__(this, "_changes", dirty)
         await this._fireEventAsync("updated")
         return True
 
-    async def updateAsync(this, attributes: dict[str, Any] | None = None) -> bool:
+    async def _updateAsync(this, attributes: dict[str, Any] | None = None) -> bool:
         if not this.exists:
             return False
         this.fill(attributes or {})
-        return await this.saveAsync()
+        return await this._saveAsync()
 
-    async def incrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+    async def _incrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
         affected = await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()) \
-            .incrementAsync(column, amount, extra)
+            ._incrementAsync(column, amount, extra)
         this._applyIncrement(column, amount, extra)
         return affected
 
-    async def decrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
-        return await this.incrementAsync(column, -amount, extra)
+    async def _decrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await this._incrementAsync(column, -amount, extra)
 
-    async def touchAsync(this, attribute: str | None = None) -> bool:
+    async def _touchAsync(this, attribute: str | None = None) -> bool:
         if not this._stampTouch(attribute):
             return False
-        return await this.saveAsync()
+        return await this._saveAsync()
 
-    async def touchOwnersAsync(this) -> None:
+    async def _touchOwnersAsync(this) -> None:
         """touchOwners(), loading each owner with an awaited query when it is not loaded yet."""
         for name in type(this).touches:
             if name not in type(this)._relationDeclarations:
                 continue
             if not this.relationLoaded(name):
-                await this.loadAsync(name)
+                await this._loadAsync(name)
             related = this.relations.get(name)
             if related is None:
                 continue
             owners = related if isinstance(related, Collection) else [related]
             for owner in owners:
                 if isinstance(owner, Model) and not Model.isIgnoringTouch(type(owner)):
-                    await owner.touchAsync()
-                    await owner.touchOwnersAsync()
+                    await owner._touchAsync()
+                    await owner._touchOwnersAsync()
 
-    async def deleteAsync(this) -> bool | None:
+    async def _deleteAsync(this) -> bool | None:
         if not this.exists:
             return None
         if await this._fireEventAsync("deleting") is False:
             return False
         if this.usesSoftDeletes():
             this._stampSoftDelete()
-            await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).updateAsync(this.getDirty())
+            await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey())._updateAsync(this.getDirty())
             this.syncOriginal()
         else:
-            await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).deleteAsync()
+            await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey())._deleteAsync()
             object.__setattr__(this, "exists", False)
         if type(this).touches and not Model.isIgnoringTouch(type(this)):
-            await this.touchOwnersAsync()
+            await this._touchOwnersAsync()
         if this.usesSoftDeletes():
             await this._fireEventAsync("trashed")
         await this._fireEventAsync("deleted")
         return True
 
-    async def forceDeleteAsync(this) -> bool | None:
+    async def _forceDeleteAsync(this) -> bool | None:
         if not this.exists:
             return None
         await this._fireEventAsync("forceDeleting")
-        await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).deleteAsync()
+        await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey())._deleteAsync()
         object.__setattr__(this, "exists", False)
         await this._fireEventAsync("forceDeleted")
         return True
 
-    async def restoreAsync(this) -> bool:
+    async def _restoreAsync(this) -> bool:
         if not this.usesSoftDeletes():
             return False
         if await this._fireEventAsync("restoring") is False:
             return False
         this.attributes[this.DELETED_AT] = None
-        saved = await this.saveAsync()
+        saved = await this._saveAsync()
         await this._fireEventAsync("restored")
         return saved
 
-    async def freshAsync(this, *relations: str) -> Self | None:
+    async def _freshAsync(this, *relations: str) -> Self | None:
         if not this.exists:
             return None
-        return await this._freshQuery(relations).firstAsync()
+        return await this._freshQuery(relations)._firstAsync()
 
-    async def refreshAsync(this) -> Self:
+    async def _refreshAsync(this) -> Self:
         this.__dict__["_loadedAsync"] = True
-        return this._refreshFrom(await this.freshAsync())
+        return this._refreshFrom(await this._freshAsync())
 
     # Relationships as methods, named and ordered as Laravel's ----------------------
 
@@ -1707,43 +1705,43 @@ class Model(metaclass=ModelMeta):
         missing = [name for name in relations if not this.relationLoaded(name.split(".")[0])]
         return this.load(*missing) if missing else this
 
-    async def loadAsync(this, *relations: Any) -> Self:
-        """load(), awaited: `await post.loadAsync('comments', 'author.team')`. What async code
+    async def _loadAsync(this, *relations: Any) -> Self:
+        """load(), awaited: `await post.load('comments', 'author.team')`. What async code
         does before reading a relationship it did not eager load."""
         this.__dict__["_loadedAsync"] = True
         builder = type(this).query().with_(*relations)
         await builder._eagerLoadRelationsAsync(Collection([this]))
         return this
 
-    async def loadMissingAsync(this, *relations: str) -> Self:
+    async def _loadMissingAsync(this, *relations: str) -> Self:
         missing = [name for name in relations if not this.relationLoaded(name.split(".")[0])]
-        return await this.loadAsync(*missing) if missing else this
+        return await this._loadAsync(*missing) if missing else this
 
-    async def loadCountAsync(this, *relations: Any) -> Self:
+    async def _loadCountAsync(this, *relations: Any) -> Self:
         for relation in relations:
-            await Collection([this]).loadAggregateAsync(relation, "*", "count")
+            await Collection([this])._loadAggregateAsync(relation, "*", "count")
         return this
 
-    async def loadAggregateAsync(this, relations: Any, column: str, function: str) -> Self:
-        """loadAggregate(), awaited: `await post.loadSumAsync('comments', 'votes')`."""
-        await Collection([this]).loadAggregateAsync(relations, column, function)
+    async def _loadAggregateAsync(this, relations: Any, column: str, function: str) -> Self:
+        """loadAggregate(), awaited: `await post.loadSum('comments', 'votes')`."""
+        await Collection([this])._loadAggregateAsync(relations, column, function)
         return this
 
-    async def loadSumAsync(this, relations: Any, column: str) -> Self:
-        return await this.loadAggregateAsync(relations, column, "sum")
+    async def _loadSumAsync(this, relations: Any, column: str) -> Self:
+        return await this._loadAggregateAsync(relations, column, "sum")
 
-    async def loadAvgAsync(this, relations: Any, column: str) -> Self:
-        return await this.loadAggregateAsync(relations, column, "avg")
+    async def _loadAvgAsync(this, relations: Any, column: str) -> Self:
+        return await this._loadAggregateAsync(relations, column, "avg")
 
-    async def loadMinAsync(this, relations: Any, column: str) -> Self:
-        return await this.loadAggregateAsync(relations, column, "min")
+    async def _loadMinAsync(this, relations: Any, column: str) -> Self:
+        return await this._loadAggregateAsync(relations, column, "min")
 
-    async def loadMaxAsync(this, relations: Any, column: str) -> Self:
-        return await this.loadAggregateAsync(relations, column, "max")
+    async def _loadMaxAsync(this, relations: Any, column: str) -> Self:
+        return await this._loadAggregateAsync(relations, column, "max")
 
-    async def loadExistsAsync(this, *relations: Any) -> Self:
+    async def _loadExistsAsync(this, *relations: Any) -> Self:
         for relation in relations:
-            await this.loadAggregateAsync(relation, "*", "exists")
+            await this._loadAggregateAsync(relation, "*", "exists")
         return this
 
     def loadAggregate(this, relations: Any, column: str, function: str) -> Self:

@@ -1,8 +1,8 @@
 """Async queries: the drivers, the connection pool and the transaction state behind every *Async method.
 
-    users = await User.where('active', True).orderBy('name').getAsync()
-    async with DB.transactionAsync():
-        await user.saveAsync()
+    users = await User.where('active', True).orderBy('name').get()
+    async with DB.transaction():
+        await user.save()
 
 Nothing here builds SQL. The query builder, the grammars, hydration, casts, events, scopes and
 pagination are the code the sync methods run. A query is compiled exactly as it is for get(),
@@ -976,7 +976,7 @@ class AsyncConnection:
 
 
 class TransactionBlock:
-    """What `async with DB.transactionAsync():` enters: commit when the block ends, roll back
+    """What `async with DB.transaction():` enters: commit when the block ends, roll back
     when it raises. Awaiting it instead is a mistake worth a clear message."""
 
     def __init__(this, asyncConnection: AsyncConnection) -> None:
@@ -994,5 +994,5 @@ class TransactionBlock:
         return False
 
     def __await__(this) -> Any:
-        raise TypeError("DB.transactionAsync() without a callback is a block: write `async with DB.transactionAsync():`, "
-                        "or pass the work: `await DB.transactionAsync(callback)`.")
+        raise TypeError("DB.transaction() without a callback is a block: write `async with DB.transaction():`, "
+                        "or pass the work: `await DB.transaction(callback)`.")

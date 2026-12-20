@@ -3,6 +3,7 @@ connection through a thread, not on aiosqlite), and run(), which awaits a test's
 the async pools in the same event loop."""
 
 import asyncio
+import inspect
 
 import pytest
 
@@ -10,12 +11,20 @@ from venomorm import DB
 
 
 def run(work):
+    """Await work in a fresh event loop: a coroutine, or a callable whose calls are then made inside
+    async code (`run(lambda: User.find(1))`), as an application's would be."""
     async def main():
         try:
-            return await work
+            return await awaitIn(work)
         finally:
-            await DB.disconnectAsync()
+            await DB.disconnect()
     return asyncio.run(main())
+
+
+async def awaitIn(work):
+    """The result of work, called inside the running loop when it is a callable."""
+    outcome = work() if callable(work) and not inspect.isawaitable(work) else work
+    return await outcome if inspect.isawaitable(outcome) else outcome
 
 
 @pytest.fixture

@@ -17,6 +17,7 @@ from venomorm.casts import (
 from venomorm.collection import Collection
 from venomorm.connection import DB, Connection, DatabaseManager, Expression, QueryExecuted
 from venomorm.eloquent import EloquentBuilder
+from venomorm.awaitable import MissingAwait
 from venomorm.exceptions import (
     AsyncNotInstalled,
     LazyLoadingInAsyncCode,
@@ -63,7 +64,7 @@ __all__ = [
     "useEncrypter", "useHasher", "Pbkdf2Hasher",
     "Attribute", "BelongsTo", "BelongsToMany", "Builder", "Collection", "Connection", "CrossJoinSequence", "DB",
     "DatabaseManager", "EloquentBuilder", "Expression", "Factory", "GlobalScope", "HasFactory", "HasMany", "HasManyThrough", "HasOne", "HasOneThrough", "HasUlids", "HasUuids", "HasVersion4Uuids", "orderedUuid", "ulid",
-    "AsyncNotInstalled", "LazyLoadingInAsyncCode", "LazyLoadingViolationException", "LengthAwarePaginator", "MassAssignmentException", "MassPrunable", "MissingAttributeException", "MultipleRecordsFoundException", "Prunable", "QueryExecuted", "RecordsNotFoundException", "Blueprint", "Migration", "Migrator", "Model",
+    "AsyncNotInstalled", "LazyLoadingInAsyncCode", "MissingAwait", "LazyLoadingViolationException", "LengthAwarePaginator", "MassAssignmentException", "MassPrunable", "MissingAttributeException", "MultipleRecordsFoundException", "Prunable", "QueryExecuted", "RecordsNotFoundException", "Blueprint", "Migration", "Migrator", "Model",
     "ModelNotFound", "MorphedByMany", "MorphMany", "MorphOne", "MorphTo", "MorphToMany", "Paginator", "SchemaDumper", "SchemaDumpError", "TableDescription", "Cursor", "CursorPaginator", "LazyCollection", "Pivot",
     "QueryException", "RelatedCollection", "Relation", "RelationNotFound", "Schema", "Scope", "Seeder", "WithoutModelEvents", "Sequence", "SoftDeletes",
     "fake", "useDateClass",
