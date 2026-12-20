@@ -33,8 +33,10 @@ from venomorm.factories import forgetFakers
 from venomorm.migrations import Migrator
 from venomorm.model import Model
 from venomorm.pagination import Paginator
+from venomorm.awaitable import awaitable
 
 
+@awaitable
 class DatabaseNotification(Model):
     """A row of the notifications table: $user->notifications in Laravel."""
 
@@ -51,6 +53,14 @@ class DatabaseNotification(Model):
     def markAsUnread(this) -> None:
         if this.getAttribute("read_at") is not None:
             this.forceFill({"read_at": None}).save()
+
+    async def _markAsReadAsync(this) -> None:
+        if this.getAttribute("read_at") is None:
+            await this.forceFill({"read_at": datetime.datetime.now()})._saveAsync()
+
+    async def _markAsUnreadAsync(this) -> None:
+        if this.getAttribute("read_at") is not None:
+            await this.forceFill({"read_at": None})._saveAsync()
 
     def read(this) -> bool:
         return this.getAttribute("read_at") is not None
@@ -72,6 +82,18 @@ class VenomormRefresher:
             seeders.DatabaseSeeder()()
 
 
+@awaitable
+def trackMissedAwaits() -> None:
+    """A query made without await in an async action fails that request, as Venom's own calls do."""
+    try:
+        from venom.support.awaitable import trackAlso
+    except ImportError:  # an older Venom: its checks only cover its own calls
+        return
+    from venomorm import awaitable as ormAwaitable
+
+    trackAlso(ormAwaitable.freshMissedAwaits, ormAwaitable.raiseMissedAwaits)
+
+
 class DatabaseServiceProvider:
     def __init__(this, app: Any) -> None:
         this.app = app
@@ -91,6 +113,7 @@ class DatabaseServiceProvider:
         useDatabaseNotificationModel(DatabaseNotification)
         bridgeModelEvents()
         connectPaginators()
+        trackMissedAwaits()
         # A new app gets a new fake(), as Laravel's does: unique() starts over for every test
         forgetFakers()
 
@@ -185,7 +208,7 @@ def bridgeModelEvents() -> None:
             return False
         return dispatchToApp(this, eventKind, result)
 
-    async def fireEventAsync(this: Any, eventKind: str) -> Any:
+    async def _fireEventAsync(this: Any, eventKind: str) -> Any:
         """The async save path reaches the app's dispatcher too, after the model's own listeners."""
         from venomorm.model import _eventsMuted
 
@@ -209,7 +232,7 @@ def bridgeModelEvents() -> None:
         return result
 
     Model._fireEvent = fireEvent
-    Model._fireEventAsync = fireEventAsync
+    Model._fireEventAsync = _fireEventAsync
     _modelEventsBridged = True
 
 

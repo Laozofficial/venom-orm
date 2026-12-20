@@ -148,7 +148,7 @@ def test_postgres_queries_go_through_prepared_statements(fakeAsyncpg):
         pool.release(raw)
         raw.parameterTypes[statement] = ["int8", "timestamp"]
         raw.answers.append([{"id": 1, "name": "Ada"}])
-        return raw, await query.getAsync()
+        return raw, await query.get()
     raw, rows = run(work())
     assert list(rows) == [{"id": 1, "name": "Ada"}]
     statement, arguments = raw.fetched[0]
@@ -163,10 +163,10 @@ def test_postgres_writes_count_rows_return_ids_and_reuse_statements(fakeAsyncpg)
         raw = await pool.acquire()
         pool.release(raw)
         raw.answers.append([{"id": 7}])
-        newId = await DB.table("users").insertGetIdAsync({"name": "Ada"})
+        newId = await DB.table("users").insertGetId({"name": "Ada"})
         raw.status = "UPDATE 2"
-        first = await DB.table("users").where("active", True).updateAsync({"name": "x"})
-        second = await DB.table("users").where("active", True).updateAsync({"name": "x"})
+        first = await DB.table("users").where("active", True).update({"name": "x"})
+        second = await DB.table("users").where("active", True).update({"name": "x"})
         return raw, newId, first, second
     raw, newId, first, second = run(work())
     assert newId == 7
@@ -177,16 +177,45 @@ def test_postgres_writes_count_rows_return_ids_and_reuse_statements(fakeAsyncpg)
 
 def test_postgres_transactions_run_on_one_connection(fakeAsyncpg):
     async def work():
-        async with DB.transactionAsync():
-            await DB.table("users").insertAsync({"name": "Ada"})
-            async with DB.transactionAsync():
-                await DB.table("users").insertAsync({"name": "Bob"})
+        async with DB.transaction():
+            await DB.table("users").insert({"name": "Ada"})
+            async with DB.transaction():
+                await DB.table("users").insert({"name": "Bob"})
     run(work())
     assert len(fakeAsyncpg) == 1
     raw = fakeAsyncpg[0]
     assert raw.executed == ["BEGIN", "SAVEPOINT trans2", "RELEASE SAVEPOINT trans2", "COMMIT"]
     assert len(raw.fetched) == 2
     assert raw.closed is True           # run() closed the pool
+
+
+def test_postgres_unprepared_goes_through_the_simple_protocol_untouched(fakeAsyncpg):
+    script = "create table t (code text); insert into t values ('100%'); insert into t values ('?')"
+
+    async def work():
+        await DB.unprepared(script)
+        async with DB.transaction():
+            await DB.connection().unprepared("update t set code = 'x'")
+    run(work())
+    assert len(fakeAsyncpg) == 1
+    raw = fakeAsyncpg[0]
+    assert raw.executed == [script, "BEGIN", "update t set code = 'x'", "COMMIT"]
+    assert raw.prepared == []           # nothing was prepared or rewritten
+
+
+def test_postgres_update_from(fakeAsyncpg):
+    async def work():
+        pool = DB.connection().asyncConnection().pool("write")
+        raw = await pool.acquire()
+        pool.release(raw)
+        raw.status = "UPDATE 4"
+        changed = await DB.table("people").join("moves", "moves.name", "=", "people.name") \
+            .where("people.active", True).updateFrom({"city": DB.raw('"moves"."city"')})
+        return raw, changed
+    raw, changed = run(work())
+    assert changed == 4
+    assert raw.prepared[0].startswith('update "people" set "city" = "moves"."city" from "moves" where')
+    assert '"moves"."name" = "people"."name"' in raw.prepared[0] and "$1" in raw.prepared[0]
 
 
 # MySQL through a stand-in aiomysql ----------------------------------------------------------------
@@ -200,7 +229,7 @@ class FakeMySqlCursor:
         this.lastrowid = None
         this.rows = []
 
-    async def execute(this, sql, arguments):
+    async def execute(this, sql, arguments=None):
         this.connection.executed.append((sql, arguments))
         if sql.lstrip().lower().startswith("select"):
             this.description = [("name",)]
@@ -253,9 +282,9 @@ def fakeAiomysql(monkeypatch):
 
 def test_mysql_uses_percent_placeholders_and_reports_ids_and_counts(fakeAiomysql):
     async def work():
-        rows = await DB.table("users").where("name", "Ada").getAsync()
-        newId = await DB.table("users").insertGetIdAsync({"name": "Bob"})
-        changed = await DB.table("users").where("id", ">", 1).deleteAsync()
+        rows = await DB.table("users").where("name", "Ada").get()
+        newId = await DB.table("users").insertGetId({"name": "Bob"})
+        changed = await DB.table("users").where("id", ">", 1).delete()
         return rows, newId, changed
     rows, newId, changed = run(work())
     raw = fakeAiomysql[0]
@@ -267,13 +296,21 @@ def test_mysql_uses_percent_placeholders_and_reports_ids_and_counts(fakeAiomysql
     assert raw.cursorsClosed == 3 and raw.closed is True
 
 
+def test_mysql_unprepared_sends_no_arguments(fakeAiomysql):
+    """With no arguments PyMySQL leaves a `%` in the SQL alone, as the sync side's unprepared() does."""
+    run(lambda: DB.unprepared("update users set note = '100%' where name like 'A%'"))
+    raw = fakeAiomysql[0]
+    assert raw.executed == [("update users set note = '100%' where name like 'A%'", None)]
+    assert raw.cursorsClosed == 1
+
+
 def test_mariadb_names_its_own_extra_when_the_driver_is_missing(monkeypatch):
     from venomorm import AsyncNotInstalled
 
     monkeypatch.setitem(sys.modules, "aiomysql", None)
     DB.configure({"default": "mariadb", "connections": {"mariadb": {"driver": "mariadb"}}})
     with pytest.raises(AsyncNotInstalled, match=r"venom-orm\[async-mariadb\]"):
-        run(DB.selectAsync("select 1"))
+        run(lambda: DB.select("select 1"))
 
 
 def test_postgres_missing_driver(monkeypatch):
@@ -282,7 +319,7 @@ def test_postgres_missing_driver(monkeypatch):
     monkeypatch.setitem(sys.modules, "asyncpg", None)
     DB.configure({"default": "pgsql", "connections": {"pgsql": {"driver": "pgsql"}}})
     with pytest.raises(AsyncNotInstalled, match="asyncpg"):
-        run(DB.table("users").getAsync())
+        run(lambda: DB.table("users").get())
 
 
 # SQL Server: the sync driver on a worker thread ---------------------------------------------------
@@ -307,10 +344,15 @@ class FakeMssqlCursor:
     def fetchall(this):
         return this.rows
 
+    def nextset(this):
+        this.connection.batchesRead += 1
+        return this.connection.batchesRead < 3
+
 
 class FakeMssqlConnection:
     def __init__(this):
         this.executed = []
+        this.batchesRead = 0
         this.closed = False
 
     def cursor(this):
@@ -340,9 +382,9 @@ def test_sql_server_runs_the_sync_driver_on_a_thread_with_the_context(fakePymssq
     async def work():
         requestId.set("request-1")
         loopThread = threading.get_ident()
-        rows = await DB.table("users").where("id", 5).getAsync()
-        async with DB.transactionAsync():
-            newId = await DB.table("users").insertGetIdAsync({"name": "Ada"})
+        rows = await DB.table("users").where("id", 5).get()
+        async with DB.transaction():
+            newId = await DB.table("users").insertGetId({"name": "Ada"})
         return loopThread, rows, newId
     loopThread, rows, newId = run(work())
     assert isinstance(DB.connection().asyncConnection().driver, ThreadDriver)
@@ -355,6 +397,18 @@ def test_sql_server_runs_the_sync_driver_on_a_thread_with_the_context(fakePymssq
     assert [entry[0] for entry in raw.executed][1] == "begin transaction"
     assert [entry[0] for entry in raw.executed][-1] == "commit transaction"
     assert raw.closed is True
+
+
+def test_sql_server_unprepared_reads_every_result_of_the_batch_on_a_thread(fakePymssql):
+    async def work():
+        await DB.unprepared("update users set a = 1; update users set b = 2; update users set c = 3")
+        return threading.get_ident()
+    loopThread = run(work())
+    raw = fakePymssql[0]
+    sql, arguments, thread, _ = raw.executed[0]
+    assert sql == "update users set a = 1; update users set b = 2; update users set c = 3" and arguments == ()
+    assert thread != loopThread
+    assert raw.batchesRead == 3
 
 
 # The pool -------------------------------------------------------------------------------------------
@@ -454,7 +508,7 @@ def test_a_lost_connection_is_retried_once_on_a_new_one(fileDatabase):  # noqa: 
     connection = DB.connection()
     driver = CountingDriver(failures=1)
     connection.asyncConnection()._driver = driver
-    result = run(connection.selectAsync("select 1"))
+    result = run(lambda: connection.select("select 1"))
     assert result == [{"raw": 2}]
     assert 1 in driver.closed
 
@@ -469,7 +523,7 @@ def test_errors_that_are_not_lost_connections_are_not_retried(fileDatabase):  # 
     driver = Failing()
     connection.asyncConnection()._driver = driver
     with pytest.raises(QueryException, match="syntax error"):
-        run(connection.selectAsync("select nothing"))
+        run(lambda: connection.select("select nothing"))
     assert driver.opened == 101
 
 

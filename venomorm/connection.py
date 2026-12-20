@@ -8,8 +8,8 @@
 
 Every method that runs SQL has an async twin with the same name plus Async, for async code:
 
-    users = await DB.selectAsync('select * from users where active = ?', [True])
-    async with DB.transactionAsync():
+    users = await DB.select('select * from users where active = ?', [True])
+    async with DB.transaction():
         ...
 
 The async twins live in venomorm.asynchronous and are opt-in: they need an async driver
@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterator
 from venomorm.exceptions import ConnectionNotConfigured, QueryException
 from venomorm.query.grammar import Grammar, MySQLGrammar, PostgresGrammar, SQLiteGrammar
 from venomorm.query.sqlserver import SqlServerGrammar
+from venomorm.awaitable import awaitable
 
 if TYPE_CHECKING:
     from venomorm.asynchronous import AsyncConnection
@@ -78,6 +79,7 @@ LOST_CONNECTION_MESSAGES = (
 )
 
 
+@awaitable
 class Connection:
     """One configured database. Each thread gets its own driver connection and its own
     transaction state, so web servers that answer requests on several threads (Flask,
@@ -275,7 +277,7 @@ class Connection:
 
     def disconnectAll(this) -> None:
         """Close the connections of every thread. Idle async connections are let go too; await
-        disconnectAsync() to close them properly."""
+        disconnect() to close them properly."""
         if this._async is not None:
             this._async.abandon()
         with this._lock:
@@ -416,6 +418,10 @@ class Connection:
         this.recordsHaveBeenModified()
         return True
 
+    def affectingStatement(this, sql: str, bindings: list | tuple = ()) -> int:
+        """Run any statement and answer how many rows it changed, as update() and delete() do."""
+        return this._affecting(sql, bindings)
+
     def unprepared(this, sql: str) -> bool:
         started = time.perf_counter()
         if this._state().pretending:
@@ -546,34 +552,34 @@ class Connection:
             this._async = AsyncConnection(this)
         return this._async
 
-    async def selectAsync(this, sql: str, bindings: list | tuple = (), useReadPdo: bool = True) -> list[dict[str, Any]]:
+    async def _selectAsync(this, sql: str, bindings: list | tuple = (), useReadPdo: bool = True) -> list[dict[str, Any]]:
         return (await this.asyncConnection().run(sql, bindings, useRead=useReadPdo)).rows
 
-    async def selectFromWriteConnectionAsync(this, sql: str, bindings: list | tuple = ()) -> list[dict[str, Any]]:
-        return await this.selectAsync(sql, bindings, useReadPdo=False)
+    async def _selectFromWriteConnectionAsync(this, sql: str, bindings: list | tuple = ()) -> list[dict[str, Any]]:
+        return await this._selectAsync(sql, bindings, useReadPdo=False)
 
-    async def selectOneAsync(this, sql: str, bindings: list | tuple = (), useReadPdo: bool = True) -> dict[str, Any] | None:
-        rows = await this.selectAsync(sql, bindings, useReadPdo)
+    async def _selectOneAsync(this, sql: str, bindings: list | tuple = (), useReadPdo: bool = True) -> dict[str, Any] | None:
+        rows = await this._selectAsync(sql, bindings, useReadPdo)
         return rows[0] if rows else None
 
-    async def scalarAsync(this, sql: str, bindings: list | tuple = (), useReadPdo: bool = True) -> Any:
-        row = await this.selectOneAsync(sql, bindings, useReadPdo)
+    async def _scalarAsync(this, sql: str, bindings: list | tuple = (), useReadPdo: bool = True) -> Any:
+        row = await this._selectOneAsync(sql, bindings, useReadPdo)
         if not row:
             return None
         return next(iter(row.values()))
 
-    def cursorAsync(this, sql: str, bindings: list | tuple = (), chunkSize: int = 1000,
+    def _cursorAsync(this, sql: str, bindings: list | tuple = (), chunkSize: int = 1000,
                     useReadPdo: bool = True) -> AsyncIterator[dict[str, Any]]:
-        """`async for row in connection.cursorAsync(sql)`: rows one at a time, fetched in chunks
+        """`async for row in connection.cursor(sql)`: rows one at a time, fetched in chunks
         where the driver can (aiosqlite), all at once where it cannot."""
         return this.asyncConnection().stream(sql, bindings, chunkSize, useReadPdo)
 
-    async def insertAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
+    async def _insertAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
         await this.asyncConnection().run(sql, bindings)
         this.recordsHaveBeenModified()
         return True
 
-    async def insertGetIdAsync(this, sql: str, bindings: list | tuple = (), sequence: str | None = None) -> Any:
+    async def _insertGetIdAsync(this, sql: str, bindings: list | tuple = (), sequence: str | None = None) -> Any:
         result = await this.asyncConnection().run(sql, bindings)
         if this.grammar.supportsReturning:
             identifier = next(iter(result.rows[0].values())) if result.rows else None
@@ -582,10 +588,10 @@ class Connection:
         this.recordsHaveBeenModified()
         return identifier
 
-    async def updateAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+    async def _updateAsync(this, sql: str, bindings: list | tuple = ()) -> int:
         return await this._affectingAsync(sql, bindings)
 
-    async def deleteAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+    async def _deleteAsync(this, sql: str, bindings: list | tuple = ()) -> int:
         return await this._affectingAsync(sql, bindings)
 
     async def _affectingAsync(this, sql: str, bindings: list | tuple) -> int:
@@ -594,13 +600,23 @@ class Connection:
             this.recordsHaveBeenModified()
         return count
 
-    async def statementAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
+    async def _statementAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
         await this.asyncConnection().run(sql, bindings)
         this.recordsHaveBeenModified()
         return True
 
-    def transactionAsync(this, callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
-        """`async with connection.transactionAsync():` or `await connection.transactionAsync(callback)`.
+    async def _affectingStatementAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+        return await this._affectingAsync(sql, bindings)
+
+    async def _unpreparedAsync(this, sql: str) -> bool:
+        """unprepared(), awaited: the SQL goes to the driver as it is, several statements where
+        the driver runs them (SQLite and PostgreSQL do)."""
+        await this.asyncConnection().unprepared(sql)
+        this.recordsHaveBeenModified()
+        return True
+
+    def _transactionAsync(this, callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
+        """`async with connection.transaction():` or `await connection.transaction(callback)`.
         One pooled connection is held from begin to commit, and every async query of this task
         (and the tasks it starts) inside the block runs on it. The callback may be sync or async;
         what it returns is returned, and deadlocks are retried `attempts` times."""
@@ -610,20 +626,20 @@ class Connection:
             return TransactionBlock(this.asyncConnection())
         return this.asyncConnection().transaction(callback, attempts)
 
-    async def beginTransactionAsync(this) -> None:
+    async def _beginTransactionAsync(this) -> None:
         await this.asyncConnection().begin()
 
-    async def commitAsync(this) -> None:
+    async def _commitAsync(this) -> None:
         await this.asyncConnection().commit()
 
-    async def rollBackAsync(this) -> None:
+    async def _rollBackAsync(this) -> None:
         await this.asyncConnection().rollBack()
 
-    def transactionLevelAsync(this) -> int:
+    def _transactionLevelAsync(this) -> int:
         """How deep the current task is in async transactions on this connection."""
         return this._async.level() if this._async is not None else 0
 
-    async def disconnectAsync(this) -> None:
+    async def _disconnectAsync(this) -> None:
         """Close the async connection pools. The next async query opens new ones."""
         if this._async is not None:
             await this._async.disconnect()
@@ -715,6 +731,7 @@ def _closeQuietly(raw: Any) -> None:
         pass
 
 
+@awaitable
 class DatabaseManager:
     """Holds every configured connection. `DB` is the shared instance."""
 
@@ -821,6 +838,9 @@ class DatabaseManager:
     def statement(this, sql: str, bindings: list | tuple = ()) -> bool:
         return this.connection().statement(sql, bindings)
 
+    def affectingStatement(this, sql: str, bindings: list | tuple = ()) -> int:
+        return this.connection().affectingStatement(sql, bindings)
+
     def unprepared(this, sql: str) -> bool:
         return this.connection().unprepared(sql)
 
@@ -856,52 +876,58 @@ class DatabaseManager:
 
     # Async, forwarded to the default connection as the sync methods are
 
-    async def selectAsync(this, sql: str, bindings: list | tuple = ()) -> list[dict[str, Any]]:
-        return await this.connection().selectAsync(sql, bindings)
+    async def _selectAsync(this, sql: str, bindings: list | tuple = ()) -> list[dict[str, Any]]:
+        return await this.connection()._selectAsync(sql, bindings)
 
-    async def selectOneAsync(this, sql: str, bindings: list | tuple = ()) -> dict[str, Any] | None:
-        return await this.connection().selectOneAsync(sql, bindings)
+    async def _selectOneAsync(this, sql: str, bindings: list | tuple = ()) -> dict[str, Any] | None:
+        return await this.connection()._selectOneAsync(sql, bindings)
 
-    async def scalarAsync(this, sql: str, bindings: list | tuple = ()) -> Any:
-        return await this.connection().scalarAsync(sql, bindings)
+    async def _scalarAsync(this, sql: str, bindings: list | tuple = ()) -> Any:
+        return await this.connection()._scalarAsync(sql, bindings)
 
-    def cursorAsync(this, sql: str, bindings: list | tuple = ()) -> AsyncIterator[dict[str, Any]]:
-        return this.connection().cursorAsync(sql, bindings)
+    def _cursorAsync(this, sql: str, bindings: list | tuple = ()) -> AsyncIterator[dict[str, Any]]:
+        return this.connection()._cursorAsync(sql, bindings)
 
-    async def insertAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
-        return await this.connection().insertAsync(sql, bindings)
+    async def _insertAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
+        return await this.connection()._insertAsync(sql, bindings)
 
-    async def updateAsync(this, sql: str, bindings: list | tuple = ()) -> int:
-        return await this.connection().updateAsync(sql, bindings)
+    async def _updateAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+        return await this.connection()._updateAsync(sql, bindings)
 
-    async def deleteAsync(this, sql: str, bindings: list | tuple = ()) -> int:
-        return await this.connection().deleteAsync(sql, bindings)
+    async def _deleteAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+        return await this.connection()._deleteAsync(sql, bindings)
 
-    async def statementAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
-        return await this.connection().statementAsync(sql, bindings)
+    async def _statementAsync(this, sql: str, bindings: list | tuple = ()) -> bool:
+        return await this.connection()._statementAsync(sql, bindings)
 
-    def transactionAsync(this, callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
-        return this.connection().transactionAsync(callback, attempts)
+    async def _affectingStatementAsync(this, sql: str, bindings: list | tuple = ()) -> int:
+        return await this.connection()._affectingStatementAsync(sql, bindings)
 
-    async def beginTransactionAsync(this) -> None:
-        await this.connection().beginTransactionAsync()
+    async def _unpreparedAsync(this, sql: str) -> bool:
+        return await this.connection()._unpreparedAsync(sql)
 
-    async def commitAsync(this) -> None:
-        await this.connection().commitAsync()
+    def _transactionAsync(this, callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
+        return this.connection()._transactionAsync(callback, attempts)
 
-    async def rollBackAsync(this) -> None:
-        await this.connection().rollBackAsync()
+    async def _beginTransactionAsync(this) -> None:
+        await this.connection()._beginTransactionAsync()
 
-    def transactionLevelAsync(this) -> int:
-        return this.connection().transactionLevelAsync()
+    async def _commitAsync(this) -> None:
+        await this.connection()._commitAsync()
 
-    async def disconnectAsync(this, name: str | None = None) -> None:
+    async def _rollBackAsync(this) -> None:
+        await this.connection()._rollBackAsync()
+
+    def _transactionLevelAsync(this) -> int:
+        return this.connection()._transactionLevelAsync()
+
+    async def _disconnectAsync(this, name: str | None = None) -> None:
         """Close the async pools of one connection, or of every connection with no name: call it
         when the app shuts down and at the end of an async test."""
         connections = [this._connections[name]] if name and name in this._connections else (
             [] if name else list(this._connections.values()))
         for connection in connections:
-            await connection.disconnectAsync()
+            await connection._disconnectAsync()
 
 
 class Expression:

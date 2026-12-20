@@ -11,6 +11,24 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-20
+
+### Changed
+
+- Async works the way AdonisJS does it: one name for each call. Inside async code you await the call you already know, `await User.find(1)`, `await Post.where("published", True).paginate(15)`, `await user.save()`; everywhere else the same call runs sync, `User.find(1)`, as it always has. The `...Async` names from 0.0.11 (`findAsync`, `paginateAsync`, `saveAsync` and the rest) are gone: drop the `Async` and keep the `await`.
+- "Inside async code" means an event loop runs in this thread. Sync code on a worker thread (where Venom and Starlette run sync handlers) gets plain results even while the app serves async requests. `with syncCode():` from `venomorm.awaitable` asks for plain results on the loop's thread, for framework code that must answer right away.
+- A model or builder subclass that overrides a sync method only (`def save(this)`) keeps working in async code: awaiting it runs the override on a worker thread.
+
+### Added
+
+- `MissingAwait`. Forgetting the await in async code is an error, never a silent bug: using what came back (`user.name`, `if user:`, `for post in posts`) raises it, naming the call (`User.first() was called in async code without await`), and a call whose result is dropped (`User.where(...).delete()` with no await) raises it at the next await in the same task. `missedAwaits()` and `raiseMissedAwaits()` let a framework check at the end of a request.
+- Async versions of the calls 0.0.11 left out, under their plain names: the quiet writes (`updateQuietly`, `touchQuietly`...), `loadAggregate`, `loadSum`, `loadAvg`, `loadMin`, `loadMax`, `loadExists`, `resolveRouteBinding`, `Model.withoutTouching`, collection `loadMorph` and `fresh`, builder `explain`, `implode`, `chunkByIdDesc`, `orderedChunkById`, `insertOrIgnoreUsing`, `updateFrom`, `DB.unprepared`, `syncWithPivotValues`, and `DatabaseNotification.markAsRead` / `markAsUnread`.
+- `DB.affectingStatement(sql, bindings)`, the number of rows a statement changed.
+
+### Fixed
+
+- Saving through a morphOne or morphMany relation in async code sets the `*_type` column, as the sync save does. It used to set only the id.
+
 ## [0.0.11] - 2026-12-20
 
 ### Added

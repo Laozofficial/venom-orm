@@ -52,16 +52,16 @@ class LazyLoadingViolationException(VenomORMError):
 
 class LazyLoadingInAsyncCode(VenomORMError):
     """A relationship that is not loaded was read inside async code, where loading it would block
-    the event loop on a query. Eager load it, or await loadAsync() first."""
+    the event loop on a query. Eager load it, or await load() first."""
 
     def __init__(this, model: str, relation: str) -> None:
         this.model = model
         this.relation = relation
         super().__init__(
             f"[{relation}] on model [{model}] is not loaded, and loading it here would run a blocking query "
-            f"inside async code. Eager load it with {model}.with_('{relation}') before getAsync() or firstAsync(), "
-            f"or load it first with: await model.loadAsync('{relation}'). "
-            f"To query it directly, await model.{relation}().getAsync().")
+            f"inside async code. Eager load it with {model}.with_('{relation}') before get() or first(), "
+            f"or load it first with: await model.load('{relation}'). "
+            f"To query it directly, await model.{relation}().get().")
 
 
 class AsyncNotInstalled(VenomORMError, ImportError):
