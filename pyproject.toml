@@ -44,7 +44,7 @@ async = ["aiosqlite>=0.20", "asyncpg>=0.29", "aiomysql>=0.2"]
 faker = ["faker>=24"]
 # The Venom bridge (venomorm.venom): installed with venom, it is discovered on its own
 venom = ["venom-framework>=0.0.1,<0.1"]
-dev = ["pytest>=8", "ruff>=0.6", "pymysql>=1.1", "psycopg[binary]>=3.1"]
+dev = ["pytest>=8", "ruff>=0.6", "pymysql>=1.1", "psycopg[binary]>=3.1", "aiosqlite>=0.20"]
 
 # The standalone console: `venomorm migrate`, `venomorm db:seed`, ... with no framework installed
 [project.scripts]

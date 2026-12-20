@@ -383,6 +383,7 @@ def test_gathered_queries_share_the_pool(users):
 
 
 def test_pool_size_comes_from_the_connection_config(tmp_path):
+    pytest.importorskip("aiosqlite")
     DB.configure({"default": "sqlite", "connections": {"sqlite": {
         "driver": "sqlite", "database": str(tmp_path / "pool.sqlite"), "synchronous": "off", "pool": {"min": 2, "max": 2}}}})
     makeUsers()
