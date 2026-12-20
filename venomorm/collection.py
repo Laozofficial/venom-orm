@@ -325,29 +325,65 @@ class Collection(list[T]):
             modelClass.query().with_(*relations).eagerLoadRelations(this)
         return this
 
+    async def loadAsync(this, *relations: Any) -> "Collection[T]":
+        """load(), awaited: `await posts.loadAsync('author', 'comments')`."""
+        modelClass = this._modelClass()
+        if modelClass is not None and relations:
+            for item in this:
+                item.__dict__["_loadedAsync"] = True
+            await modelClass.query().with_(*relations)._eagerLoadRelationsAsync(this)
+        return this
+
     def loadMissing(this, *relations: Any) -> "Collection[T]":
         """load() only the relations some model in the collection has not loaded yet."""
+        missing = this._missingRelations(relations)
+        return this.load(*missing) if missing else this
+
+    async def loadMissingAsync(this, *relations: Any) -> "Collection[T]":
+        missing = this._missingRelations(relations)
+        return await this.loadAsync(*missing) if missing else this
+
+    def _missingRelations(this, relations: tuple) -> list[Any]:
         missing = []
         for relation in relations:
             name = relation if isinstance(relation, str) else next(iter(relation))
             if any(not item.relationLoaded(name.split(".")[0]) for item in this):
                 missing.append(relation)
-        return this.load(*missing) if missing else this
+        return missing
 
     def loadAggregate(this, relations: Any, column: str, function: str) -> "Collection[T]":
         """One query for every model: posts.loadSum('comments', 'votes') fills comments_sum_votes."""
+        query = this._aggregateQuery(relations, column, function)
+        if query is not None:
+            this._fillAggregates(query.get(), relations, column, function)
+        return this
+
+    async def loadAggregateAsync(this, relations: Any, column: str, function: str) -> "Collection[T]":
+        query = this._aggregateQuery(relations, column, function)
+        if query is not None:
+            this._fillAggregates(await query.getAsync(), relations, column, function)
+        return this
+
+    async def loadCountAsync(this, *relations: Any) -> "Collection[T]":
+        for relation in relations:
+            await this.loadAggregateAsync(relation, "*", "count")
+        return this
+
+    def _aggregateQuery(this, relations: Any, column: str, function: str) -> Any:
         modelClass = this._modelClass()
         if modelClass is None:
-            return this
-        from venomorm.eloquent import _relationItems
-
+            return None
         keyName = modelClass().getKeyName()
         keys = [item.getKey() for item in this if item.getKey() is not None]
         if not keys:
-            return this
+            return None
+        return modelClass.query().withoutGlobalScope("softDeletes").select(f"{modelClass.getTable()}.{keyName}") \
+            .withAggregate(relations, column, function).whereIn(f"{modelClass.getTable()}.{keyName}", keys)
+
+    def _fillAggregates(this, rows: Any, relations: Any, column: str, function: str) -> None:
+        from venomorm.eloquent import _relationItems
+
         aliases = [alias for _, alias, _ in _relationItems(relations, column, function)]
-        rows = modelClass.query().withoutGlobalScope("softDeletes").select(f"{modelClass.getTable()}.{keyName}") \
-            .withAggregate(relations, column, function).whereIn(f"{modelClass.getTable()}.{keyName}", keys).get()
         found = {row.getKey(): row for row in rows}
         for item in this:
             row = found.get(item.getKey())
@@ -355,7 +391,6 @@ class Collection(list[T]):
                 value = row.attributes.get(alias) if row is not None else None
                 item.attributes[alias] = value
                 item.original[alias] = value
-        return this
 
     def loadCount(this, *relations: Any) -> "Collection[T]":
         for relation in relations:

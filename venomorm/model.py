@@ -12,6 +12,9 @@
     post = Post.findOrFail(1)
     post.update({'title': 'New'})
 
+    post = await Post.findOrFailAsync(1)      # the same, in async code
+    await post.saveAsync()
+
 A model is a dict of attributes with behaviour around it. Reading `post.title`
 reads the attribute (through its cast and accessor); reading `post.comments`
 loads the relationship. Static calls like `Post.where(...)` start a query.
@@ -26,9 +29,10 @@ import inspect
 import json
 import sys
 import textwrap
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable, Self, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable, Iterator, Self, TypeVar, overload
 
 from venomorm import casts
+from venomorm.asynchronous import inAsyncCode, settle
 from venomorm.casts import _jsonDefault, cachesObject, castFromDatabase, castToDatabase, now, resolveCaster
 from venomorm.collection import Collection
 from venomorm.connection import DB, Connection
@@ -216,6 +220,10 @@ _QUERY_ENDINGS = {
     "doesntExist", "sum", "avg", "average", "min", "max", "pluck", "value", "paginate", "simplePaginate",
     "all", "toArray", "toDict", "toSql", "create", "createMany", "make", "save", "saveMany", "delete",
     "update", "attach", "detach", "sync", "toggle", "chunk", "each", "cursor", "lazy", "getResults",
+    "getAsync", "firstAsync", "firstOrFailAsync", "findAsync", "findOrFailAsync", "countAsync", "existsAsync",
+    "sumAsync", "avgAsync", "minAsync", "maxAsync", "pluckAsync", "valueAsync", "paginateAsync",
+    "simplePaginateAsync", "createAsync", "saveAsync", "deleteAsync", "updateAsync", "attachAsync", "detachAsync",
+    "syncAsync", "toggleAsync", "chunkAsync", "cursorAsync", "lazyAsync", "getResultsAsync",
 }
 
 
@@ -484,6 +492,46 @@ class Model(metaclass=ModelMeta):
         return cls.query().findOrFail(key, *columns)
 
     @classmethod
+    async def allAsync(cls, *columns: Any) -> Collection[Self]:
+        return await cls.query().getAsync(*columns)
+
+    @classmethod
+    async def createAsync(cls, attributes: dict[str, Any] | None = None) -> Self:
+        return await cls.query().createAsync(attributes)
+
+    @overload
+    @classmethod
+    async def findAsync(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
+    @overload
+    @classmethod
+    async def findAsync(cls, key: Any, *columns: Any) -> Self | None: ...
+    @classmethod
+    async def findAsync(cls, key: Any, *columns: Any) -> Any:
+        return await cls.query().findAsync(key, *columns)
+
+    @overload
+    @classmethod
+    async def findOrFailAsync(cls, key: list[Any] | tuple[Any, ...] | set[Any], *columns: Any) -> Collection[Self]: ...
+    @overload
+    @classmethod
+    async def findOrFailAsync(cls, key: Any, *columns: Any) -> Self: ...
+    @classmethod
+    async def findOrFailAsync(cls, key: Any, *columns: Any) -> Any:
+        return await cls.query().findOrFailAsync(key, *columns)
+
+    @classmethod
+    async def destroyAsync(cls, ids: Any) -> int:
+        count = 0
+        for model in await cls.query().whereIn(cls.getQualifiedKeyName(), cls._keysToDestroy(ids)).getAsync():
+            if await model.deleteAsync():
+                count += 1
+        return count
+
+    @staticmethod
+    def _keysToDestroy(ids: Any) -> list[Any]:
+        return list(ids) if isinstance(ids, (list, tuple, set, Collection)) else [ids]
+
+    @classmethod
     def destroy(cls, ids: Any) -> int:
         keys = list(ids) if isinstance(ids, (list, tuple, set, Collection)) else [ids]
         count = 0
@@ -547,11 +595,17 @@ class Model(metaclass=ModelMeta):
 
     @classmethod
     def _fromRow(cls, row: dict[str, Any]) -> Self:
+        model = cls._newFromRow(row)
+        model._fireEvent("retrieved")
+        return model
+
+    @classmethod
+    def _newFromRow(cls, row: dict[str, Any]) -> Self:
+        """A model for a row read from the database, before its retrieved event."""
         model = cls()
         object.__setattr__(model, "attributes", dict(row))
         object.__setattr__(model, "original", dict(row))
         object.__setattr__(model, "exists", True)
-        model._fireEvent("retrieved")
         return model
 
     @classmethod
@@ -1075,6 +1129,17 @@ class Model(metaclass=ModelMeta):
             this.setUniqueIds()
         if this._fireEvent("creating") is False:
             return False
+        query, values, getsId = this._insertInstruction()
+        if getsId:
+            this.attributes[this.primaryKey] = query.insertGetId(values, this.primaryKey)
+        else:
+            query.insert(values)
+        this._markInserted()
+        this._fireEvent("created")
+        return True
+
+    def _insertInstruction(this) -> tuple[Any, dict[str, Any], bool]:
+        """Timestamps stamped, then the query, the values and whether the database makes the key."""
         if this.timestamps:
             stamp = now().strftime(this.dateFormat)
             if this.CREATED_AT and this.CREATED_AT not in this.attributes:
@@ -1083,15 +1148,13 @@ class Model(metaclass=ModelMeta):
                 this.attributes[this.UPDATED_AT] = stamp
         query = this._newQueryWithoutScopes().query
         if this.incrementing and this.attributes.get(this.primaryKey) is None:
-            values = {key: value for key, value in this.attributes.items() if key != this.primaryKey}
-            this.attributes[this.primaryKey] = query.insertGetId(values, this.primaryKey)
-        else:
-            query.insert(dict(this.attributes))
+            return query, {key: value for key, value in this.attributes.items() if key != this.primaryKey}, True
+        return query, dict(this.attributes), False
+
+    def _markInserted(this) -> None:
         object.__setattr__(this, "exists", True)
         object.__setattr__(this, "wasRecentlyCreated", True)
         object.__setattr__(this, "_changes", dict(this.attributes))
-        this._fireEvent("created")
-        return True
 
     def _performUpdate(this) -> bool:
         dirty = this.getDirty()
@@ -1099,13 +1162,17 @@ class Model(metaclass=ModelMeta):
             return True
         if this._fireEvent("updating") is False:
             return False
-        if this.timestamps and this.UPDATED_AT and this.UPDATED_AT not in dirty:
-            this.attributes[this.UPDATED_AT] = now().strftime(this.dateFormat)
-            dirty = this.getDirty()
+        dirty = this._stampForUpdate(dirty)
         this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this._originalKey()).update(dirty)
         object.__setattr__(this, "_changes", dirty)
         this._fireEvent("updated")
         return True
+
+    def _stampForUpdate(this, dirty: dict[str, Any]) -> dict[str, Any]:
+        if this.timestamps and this.UPDATED_AT and this.UPDATED_AT not in dirty:
+            this.attributes[this.UPDATED_AT] = now().strftime(this.dateFormat)
+            return this.getDirty()
+        return dirty
 
     def _originalKey(this) -> Any:
         return this.original.get(this.primaryKey, this.getKey())
@@ -1124,24 +1191,32 @@ class Model(metaclass=ModelMeta):
 
     def increment(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
         affected = this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).increment(column, amount, extra)
+        this._applyIncrement(column, amount, extra)
+        return affected
+
+    def _applyIncrement(this, column: str, amount: int | float, extra: dict | None) -> None:
         this.attributes[column] = (this.attributes.get(column) or 0) + amount
         for key, value in (extra or {}).items():
             this.attributes[key] = value
         this.syncOriginal()
-        return affected
 
     def decrement(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
         return this.increment(column, -amount, extra)
 
     def touch(this, attribute: str | None = None) -> bool:
         """Set updated_at (or the given timestamp column) to now and save."""
+        if not this._stampTouch(attribute):
+            return False
+        return this.save()
+
+    def _stampTouch(this, attribute: str | None) -> bool:
         if attribute is not None:
             this.attributes[attribute] = now().strftime(this.dateFormat)
-            return this.save()
+            return True
         if not this.timestamps or not this.UPDATED_AT:
             return False
         this.attributes[this.UPDATED_AT] = now().strftime(this.dateFormat)
-        return this.save()
+        return True
 
     def delete(this) -> bool | None:
         if not this.exists:
@@ -1149,9 +1224,7 @@ class Model(metaclass=ModelMeta):
         if this._fireEvent("deleting") is False:
             return False
         if this.usesSoftDeletes():
-            this.attributes[this.DELETED_AT] = now().strftime(this.dateFormat)
-            if this.timestamps and this.UPDATED_AT:
-                this.attributes[this.UPDATED_AT] = this.attributes[this.DELETED_AT]
+            this._stampSoftDelete()
             this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).update(this.getDirty())
             this.syncOriginal()
         else:
@@ -1163,6 +1236,11 @@ class Model(metaclass=ModelMeta):
             this._fireEvent("trashed")
         this._fireEvent("deleted")
         return True
+
+    def _stampSoftDelete(this) -> None:
+        this.attributes[this.DELETED_AT] = now().strftime(this.dateFormat)
+        if this.timestamps and this.UPDATED_AT:
+            this.attributes[this.UPDATED_AT] = this.attributes[this.DELETED_AT]
 
     def forceDelete(this) -> bool | None:
         if not this.exists:
@@ -1189,13 +1267,18 @@ class Model(metaclass=ModelMeta):
     def fresh(this, *relations: str) -> Self | None:
         if not this.exists:
             return None
+        return this._freshQuery(relations).first()
+
+    def _freshQuery(this, relations: tuple) -> EloquentBuilder:
         query = this._newQueryWithoutScopes().where(this.primaryKey, "=", this.getKey())
         if relations:
             query.with_(*relations)
-        return query.first()
+        return query
 
     def refresh(this) -> Self:
-        fresh = this.fresh()
+        return this._refreshFrom(this.fresh())
+
+    def _refreshFrom(this, fresh: "Model | None") -> Self:
         if fresh is not None:
             object.__setattr__(this, "attributes", dict(fresh.attributes))
             object.__setattr__(this, "relations", {})
@@ -1223,6 +1306,151 @@ class Model(metaclass=ModelMeta):
 
     def isNot(this, other: Any) -> bool:
         return not this.is_(other)
+
+    # Persistence, async ----------------------------------------------------------
+    # The same steps as save(), delete() and the rest: mass assignment, casts, timestamps, soft
+    # deletes and events are shared. Each query is awaited, and so is every listener, observer or
+    # on* hook written as `async def`.
+
+    async def saveAsync(this) -> bool:
+        this.__dict__["_loadedAsync"] = True
+        if await this._fireEventAsync("saving") is False:
+            return False
+        if this.exists:
+            saved = await this._performUpdateAsync()
+        else:
+            saved = await this._performInsertAsync()
+        if saved:
+            await this._fireEventAsync("saved")
+            if type(this).touches and not Model.isIgnoringTouch(type(this)):
+                await this.touchOwnersAsync()
+            this.syncOriginal()
+        return saved
+
+    async def saveQuietlyAsync(this) -> bool:
+        return await Model.withoutEventsAsync(this.saveAsync)
+
+    async def deleteQuietlyAsync(this) -> bool | None:
+        return await Model.withoutEventsAsync(this.deleteAsync)
+
+    @staticmethod
+    async def withoutEventsAsync(callback: Callable[[], Any]) -> Any:
+        """Model.withoutEvents() for async code: the callback (sync or async) runs, and is awaited,
+        with every model event muted for this task."""
+        token = _eventsMuted.set(True)
+        try:
+            return await settle(callback())
+        finally:
+            _eventsMuted.reset(token)
+
+    async def _performInsertAsync(this) -> bool:
+        if usesUniqueIds(type(this)):
+            this.setUniqueIds()
+        if await this._fireEventAsync("creating") is False:
+            return False
+        query, values, getsId = this._insertInstruction()
+        if getsId:
+            this.attributes[this.primaryKey] = await query.insertGetIdAsync(values, this.primaryKey)
+        else:
+            await query.insertAsync(values)
+        this._markInserted()
+        await this._fireEventAsync("created")
+        return True
+
+    async def _performUpdateAsync(this) -> bool:
+        dirty = this.getDirty()
+        if not dirty:
+            return True
+        if await this._fireEventAsync("updating") is False:
+            return False
+        dirty = this._stampForUpdate(dirty)
+        await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this._originalKey()).updateAsync(dirty)
+        object.__setattr__(this, "_changes", dirty)
+        await this._fireEventAsync("updated")
+        return True
+
+    async def updateAsync(this, attributes: dict[str, Any] | None = None) -> bool:
+        if not this.exists:
+            return False
+        this.fill(attributes or {})
+        return await this.saveAsync()
+
+    async def incrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        affected = await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()) \
+            .incrementAsync(column, amount, extra)
+        this._applyIncrement(column, amount, extra)
+        return affected
+
+    async def decrementAsync(this, column: str, amount: int | float = 1, extra: dict | None = None) -> int:
+        return await this.incrementAsync(column, -amount, extra)
+
+    async def touchAsync(this, attribute: str | None = None) -> bool:
+        if not this._stampTouch(attribute):
+            return False
+        return await this.saveAsync()
+
+    async def touchOwnersAsync(this) -> None:
+        """touchOwners(), loading each owner with an awaited query when it is not loaded yet."""
+        for name in type(this).touches:
+            if name not in type(this)._relationDeclarations:
+                continue
+            if not this.relationLoaded(name):
+                await this.loadAsync(name)
+            related = this.relations.get(name)
+            if related is None:
+                continue
+            owners = related if isinstance(related, Collection) else [related]
+            for owner in owners:
+                if isinstance(owner, Model) and not Model.isIgnoringTouch(type(owner)):
+                    await owner.touchAsync()
+                    await owner.touchOwnersAsync()
+
+    async def deleteAsync(this) -> bool | None:
+        if not this.exists:
+            return None
+        if await this._fireEventAsync("deleting") is False:
+            return False
+        if this.usesSoftDeletes():
+            this._stampSoftDelete()
+            await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).updateAsync(this.getDirty())
+            this.syncOriginal()
+        else:
+            await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).deleteAsync()
+            object.__setattr__(this, "exists", False)
+        if type(this).touches and not Model.isIgnoringTouch(type(this)):
+            await this.touchOwnersAsync()
+        if this.usesSoftDeletes():
+            await this._fireEventAsync("trashed")
+        await this._fireEventAsync("deleted")
+        return True
+
+    async def forceDeleteAsync(this) -> bool | None:
+        if not this.exists:
+            return None
+        await this._fireEventAsync("forceDeleting")
+        await this._newQueryWithoutScopes().query.where(this.primaryKey, "=", this.getKey()).deleteAsync()
+        object.__setattr__(this, "exists", False)
+        await this._fireEventAsync("forceDeleted")
+        return True
+
+    async def restoreAsync(this) -> bool:
+        if not this.usesSoftDeletes():
+            return False
+        if await this._fireEventAsync("restoring") is False:
+            return False
+        this.attributes[this.DELETED_AT] = None
+        saved = await this.saveAsync()
+        await this._fireEventAsync("restored")
+        return saved
+
+    async def freshAsync(this, *relations: str) -> Self | None:
+        if not this.exists:
+            return None
+        return await this._freshQuery(relations).firstAsync()
+
+    async def refreshAsync(this) -> Self:
+        this.__dict__["_loadedAsync"] = True
+        return this._refreshFrom(await this.freshAsync())
 
     # Relationships as methods, named and ordered as Laravel's ----------------------
 
@@ -1383,6 +1611,11 @@ class Model(metaclass=ModelMeta):
     def _relationValue(this, name: str) -> Any:
         if name in this.relations:
             return this.relations[name]
+        if this.__dict__.get("_loadedAsync") and inAsyncCode():
+            # loading it would block the event loop on a query: say how to load it instead
+            from venomorm.exceptions import LazyLoadingInAsyncCode
+
+            raise LazyLoadingInAsyncCode(type(this).__name__, name)
         if this.__dict__.get("_preventsLazyLoading") and Model._preventsLazyLoading:
             if Model._lazyLoadingViolationHandler is None:
                 from venomorm.exceptions import LazyLoadingViolationException
@@ -1432,6 +1665,23 @@ class Model(metaclass=ModelMeta):
     def loadMissing(this, *relations: str) -> Self:
         missing = [name for name in relations if not this.relationLoaded(name.split(".")[0])]
         return this.load(*missing) if missing else this
+
+    async def loadAsync(this, *relations: Any) -> Self:
+        """load(), awaited: `await post.loadAsync('comments', 'author.team')`. What async code
+        does before reading a relationship it did not eager load."""
+        this.__dict__["_loadedAsync"] = True
+        builder = type(this).query().with_(*relations)
+        await builder._eagerLoadRelationsAsync(Collection([this]))
+        return this
+
+    async def loadMissingAsync(this, *relations: str) -> Self:
+        missing = [name for name in relations if not this.relationLoaded(name.split(".")[0])]
+        return await this.loadAsync(*missing) if missing else this
+
+    async def loadCountAsync(this, *relations: Any) -> Self:
+        for relation in relations:
+            await Collection([this]).loadAggregateAsync(relation, "*", "count")
+        return this
 
     def loadAggregate(this, relations: Any, column: str, function: str) -> Self:
         """Fill in an aggregate of a relation on a model already in hand: post.loadSum('comments', 'votes')."""
@@ -1540,18 +1790,34 @@ class Model(metaclass=ModelMeta):
     def _fireEvent(this, event: str) -> Any:
         if _eventsMuted.get():
             return True
-        for listener in type(this)._listeners.get(event, []):
-            if listener(this) is False:
+        for handler in this._eventHandlers(event):
+            if handler() is False:
                 return False
+        return True
+
+    async def _fireEventAsync(this, event: str) -> Any:
+        """_fireEvent() for the async methods: the same listeners, observers and on* hooks in the
+        same order, and the ones written as `async def` are awaited. False from any one stops it."""
+        if _eventsMuted.get():
+            return True
+        for handler in this._eventHandlers(event):
+            if await settle(handler()) is False:
+                return False
+        return True
+
+    def _eventHandlers(this, event: str) -> Iterator[Callable[[], Any]]:
+        """Every handler of an event, each ready to call with no arguments: the listeners and
+        observers first, then the model's own on* hook."""
+        for listener in type(this)._listeners.get(event, []):
+            yield lambda listener=listener: listener(this)
         # The hook is looked for on the classes first. Asking the instance for a name it does not
         # have would go through the attribute and column lookup, once for every row read.
         hookName = "on" + event[:1].upper() + event[1:]
         hook = None
         if any(hookName in vars(klass) for klass in type(this).__mro__):
             hook = getattr(this, hookName, None)
-        if callable(hook) and hook() is False:
-            return False
-        return True
+        if callable(hook):
+            yield hook
 
 
 RelatedModel = TypeVar("RelatedModel", bound="Model")
@@ -1652,8 +1918,9 @@ def _callClassHook(cls: type, name: str) -> None:
 
 
 def _afterCommitHandler(handler: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    def waitForCommit(model: Any) -> None:
-        type(model).getConnection().afterCommit(lambda: handler(model))
+    def waitForCommit(model: Any) -> Any:
+        # what a handler run right away returns comes back, so an async save can await it
+        return type(model).getConnection().afterCommit(lambda: handler(model))
 
     return waitForCommit
 
