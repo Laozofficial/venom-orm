@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-12-22
+
 ### Security
 
 - Operators are checked against the list the query builder knows before they are written into
