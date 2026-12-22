@@ -22,7 +22,10 @@ def test_an_unknown_operator_is_refused(build):
 
 
 def test_the_known_operators_still_work():
-    sql = (DB.table("users").where("id", ">=", 5).where("name", "LIKE", "a%").where("tags", "not ilike", "b")
-           .whereColumn("a", "<>", "b").having("total", ">", 1).toSql())
-    assert '"id" >= ?' in sql and '"name" LIKE ?' in sql and '"a" <> "b"' in sql and "having" in sql
-    assert DB.table("users").where("id", 5).toSql().endswith('"id" = ?')
+    # Written for every driver the suite runs on: quoting and placeholders differ, operators do not
+    query = (DB.table("users").where("id", ">=", 5).where("name", "LIKE", "a%").where("tags", "not ilike", "b")
+             .whereColumn("a", "<>", "b").having("total", ">", 1))
+    sql = query.toSql()
+    assert " >= " in sql and " LIKE " in sql and " not ilike " in sql and " <> " in sql and "having" in sql
+    assert query.getBindings() == [5, "a%", "b", 1]
+    assert DB.table("users").where("id", 5).toSql().count(" = ") == 1
