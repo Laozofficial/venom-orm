@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "venom-orm"
-version = "0.0.13"
+version = "0.0.14"
 description = "Eloquent for Python: the VenomORM active record, query builder, schema builder and migrations behind Venom."
 readme = "README.md"
 license = { file = "LICENSE" }

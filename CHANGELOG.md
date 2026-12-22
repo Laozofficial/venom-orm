@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-22
+
 ### Fixed
 
 - `.primary()` on a column makes it the primary key: `table.string('id').primary()`. It was ignored on every column

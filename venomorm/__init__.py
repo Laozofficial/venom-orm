@@ -57,7 +57,7 @@ from venomorm.schema import Blueprint, Schema, TableDescription
 from venomorm.scopes import GlobalScope
 from venomorm.seeding import Seeder, WithoutModelEvents
 
-__version__ = "0.0.13"
+__version__ = "0.0.14"
 
 __all__ = [
     "ArrayObject", "AsArrayObject", "AsCollection", "AsEnumArrayObject", "AsEnumCollection", "CastsAttributes", "CastsInboundAttributes",
