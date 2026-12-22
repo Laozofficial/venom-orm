@@ -11,6 +11,13 @@ read and patched:
 
 ## [Unreleased]
 
+### Security
+
+- Operators are checked against the list the query builder knows before they are written into
+  the SQL. `where()`, `having()`, `whereColumn()`, the date wheres and join conditions passed an
+  operator through as written when a value was given, so `where('price', request.input('op'), 5)`
+  could carry SQL. An unknown operator now raises `QueryException`.
+
 ## [0.0.12] - 2026-12-20
 
 ### Changed
