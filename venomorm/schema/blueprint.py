@@ -491,6 +491,15 @@ class Blueprint:
         """Laravel's name: table.primary(['category_id', 'post_id']) for a composite key."""
         this.primaryKey(columns, indexName)
 
+    def primaryKeys(this) -> list[list[str]]:
+        """The columns of each primary key to add. table.primary([...]) decides when it is used; otherwise the
+        columns marked with .primary() form one key. An auto-incrementing column already is the key."""
+        if any(column.isAutoIncrement for column in this.columns):
+            return []
+        named = [index.columns for index in this.indexes if index.indexType == "primary"]
+        marked = [column.name for column in this.columns if column.isPrimary]
+        return named or ([marked] if marked else [])
+
     def unique(this, columns: str | list[str], indexName: str | None = None) -> None:
         this.indexes.append(IndexDefinition("unique", this._columnsList(columns), indexName, this.table))
 

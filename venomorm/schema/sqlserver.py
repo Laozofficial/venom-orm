@@ -114,12 +114,6 @@ class SqlServerSchemaGrammar(SchemaGrammar):
     def modifyIncrement(this, column: ColumnDefinition) -> str:
         return " identity primary key" if column.isAutoIncrement else ""
 
-    def inlineKeys(this, blueprint: Blueprint) -> list[str]:
-        parts = super().inlineKeys(blueprint)
-        if any(column.isAutoIncrement for column in blueprint.columns):
-            parts = [part for part in parts if not part.startswith("primary key")]
-        return parts
-
     def modifyCollate(this, column: ColumnDefinition) -> str:
         return f" collate {column.collationName}" if column.collationName else ""
 

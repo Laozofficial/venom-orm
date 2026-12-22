@@ -273,7 +273,7 @@ class TableRebuild(DeferredStatements):
             if dropped and (set(columns) & dropped or (kind == "check" and any(mentionsColumn(segment, column) for column in dropped))):
                 modified = True
                 continue
-            if kind == "primary" and this.dropPrimary:
+            if kind == "primary" and (this.dropPrimary or columns == this.addedPrimary):
                 modified = True
                 continue
             if kind == "foreign" and droppedForeignKeys:
@@ -293,7 +293,7 @@ class TableRebuild(DeferredStatements):
             newColumnNames.append(column.name)
             if column.isGenerated():
                 newGenerated.add(column.name)
-        if keptPrimary:
+        if keptPrimary and keptPrimary != this.addedPrimary:
             constraintSegments.insert(0, f"primary key ({grammar.columnize(keptPrimary)})")
         if this.addedPrimary:
             constraintSegments.insert(0, f"primary key ({grammar.columnize(this.addedPrimary)})")
