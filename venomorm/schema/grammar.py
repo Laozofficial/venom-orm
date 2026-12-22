@@ -61,11 +61,8 @@ class SchemaGrammar:
         return ""
 
     def inlineKeys(this, blueprint: Blueprint) -> list[str]:
-        """Keys that must live inside CREATE TABLE: composite primary keys and foreign keys."""
-        parts = []
-        for index in blueprint.indexes:
-            if index.indexType == "primary":
-                parts.append(f"primary key ({this.columnize(index.columns)})")
+        """Keys that must live inside CREATE TABLE: primary keys and foreign keys."""
+        parts = [f"primary key ({this.columnize(columns)})" for columns in blueprint.primaryKeys()]
         for foreign in blueprint.foreignKeys:
             parts.append(this.compileForeignInline(foreign))
         return parts
@@ -126,9 +123,8 @@ class SchemaGrammar:
         for foreign in blueprint.foreignKeys:
             statements.extend(this.compileAddForeign(blueprint, foreign))
         statements.extend(this.compileIndexes(blueprint))
-        for index in blueprint.indexes:
-            if index.indexType == "primary":
-                statements.append(f"alter table {table} add primary key ({this.columnize(index.columns)})")
+        for columns in blueprint.primaryKeys():
+            statements.append(f"alter table {table} add primary key ({this.columnize(columns)})")
         statements.extend(this.compileComments(blueprint, blueprint.columns, includeTable=bool(blueprint.commentText)))
         statements.extend(this.compileStartingValues(blueprint))
         for command in blueprint.commands:
@@ -269,17 +265,11 @@ class SQLiteSchemaGrammar(SchemaGrammar):
             return f"{this.wrap(column.name)} integer primary key autoincrement not null"
         return super().compileColumn(column)
 
-    def inlineKeys(this, blueprint: Blueprint) -> list[str]:
-        parts = super().inlineKeys(blueprint)
-        if any(column.isAutoIncrement for column in blueprint.columns):
-            parts = [part for part in parts if not part.startswith("primary key")]
-        return parts
-
     def needsRebuild(this, blueprint: Blueprint) -> bool:
         """True when ALTER TABLE cannot make the change and the table must be rebuilt."""
         if blueprint.foreignKeys:
             return True
-        if any(index.indexType == "primary" for index in blueprint.indexes):
+        if blueprint.primaryKeys():
             return True
         for column in blueprint.columns:
             if column.isChange or column.isAutoIncrement or column.storedAsExpression is not None:
@@ -302,7 +292,7 @@ class SQLiteSchemaGrammar(SchemaGrammar):
                 droppedColumns.extend(command.parameters["columns"])
             elif command.name == "dropForeign":
                 droppedForeignKeys.append(command.parameters["indexName"])
-        primary = next((index for index in blueprint.indexes if index.indexType == "primary"), None)
+        primaryKeys = blueprint.primaryKeys()
         statements.append(TableRebuild(
             this, blueprint.table,
             addedColumns=[column for column in blueprint.columns if not column.isChange],
@@ -311,7 +301,7 @@ class SQLiteSchemaGrammar(SchemaGrammar):
             addedForeignKeys=list(blueprint.foreignKeys),
             droppedForeignKeys=droppedForeignKeys,
             dropPrimary=any(command.name == "dropPrimary" for command in blueprint.commands),
-            addedPrimary=list(primary.columns) if primary else None,
+            addedPrimary=list(primaryKeys[0]) if primaryKeys else None,
         ))
         statements.extend(this.compileIndexes(blueprint))
         statements.extend(this.compileStartingValues(blueprint))
@@ -502,12 +492,6 @@ class PostgresSchemaGrammar(SchemaGrammar):
             serial = "bigserial" if column.columnType == "bigInteger" else "serial"
             return f"{this.wrap(column.name)} {serial} primary key not null"
         return super().compileColumn(column)
-
-    def inlineKeys(this, blueprint: Blueprint) -> list[str]:
-        parts = super().inlineKeys(blueprint)
-        if any(column.isAutoIncrement for column in blueprint.columns):
-            parts = [part for part in parts if not part.startswith("primary key")]
-        return parts
 
     def modifyVirtualAs(this, column):
         if column.virtualAsExpression is not None:

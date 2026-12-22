@@ -11,6 +11,17 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-22
+
+### Fixed
+
+- `.primary()` on a column makes it the primary key: `table.string('id').primary()`. It was ignored on every column
+  that does not count up, so the table had no key and accepted two rows with the same id. Tables made before this stay
+  without a key until a migration adds it. Remove duplicate rows first, or the database refuses the key:
+
+      with Schema.table('sessions') as table:
+          table.primary('id')
+
 ## [0.0.13] - 2026-12-22
 
 ### Security
