@@ -245,6 +245,7 @@ class Grammar:
             return ""
         clauses = []
         for index, where in enumerate(wheres):
+            this.checkOperator(where)
             compiled = getattr(this, "where" + where["type"])(query, where)
             boolean = "" if index == 0 else where["boolean"] + " "
             clauses.append(boolean + compiled)
@@ -384,9 +385,19 @@ class Grammar:
     def compileGroups(this, query, groups: list) -> str:
         return "group by " + this.columnize(groups)
 
+    def checkOperator(this, clause: dict) -> None:
+        """An operator is written into the SQL as it is, not bound, so it must be one the builder
+        knows. where('price', request.input('op'), 5) would otherwise be a way in for SQL."""
+        from venomorm.query.builder import OPERATORS
+
+        operator = clause.get("operator")
+        if operator is not None and str(operator).lower() not in OPERATORS:
+            raise QueryException(f"[{operator}] is not a SQL operator the query builder accepts.")
+
     def compileHavings(this, query, havings: list) -> str:
         clauses = []
         for index, having in enumerate(havings):
+            this.checkOperator(having)
             boolean = "" if index == 0 else having["boolean"] + " "
             clauses.append(boolean + this.compileHaving(having))
         return "having " + " ".join(clauses)
