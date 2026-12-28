@@ -5,7 +5,12 @@ import pickle
 
 import pytest
 
-from venomorm import Collection
+from venomorm import Collection, Model
+from venomorm.model import RelatedCollection
+
+
+class Parent(Model):
+    guarded = []
 
 
 def prices():
@@ -77,3 +82,11 @@ def test_copies_and_pickles_keep_the_keys(duplicate):
     assert duplicate(prices()).all() == {"pear": 2, "apple": 3, "plum": 1}
     assert duplicate(Collection([1, 2])).all() == [1, 2]
     duplicate(prices()).push(1)
+
+
+def test_a_loaded_relationship_becomes_a_plain_collection_when_copied_or_pickled():
+    parent = Parent({"name": "Ada"})
+    parent.id = 1
+    children = RelatedCollection([1, 2], None, parent, "children")
+    for duplicate in (copy.copy(children), copy.deepcopy(children), pickle.loads(pickle.dumps(children))):
+        assert type(duplicate) is Collection and list(duplicate) == [1, 2]

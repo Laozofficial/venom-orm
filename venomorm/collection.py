@@ -2,11 +2,12 @@
 
 Works for plain values, dict rows from the query builder and Model instances alike, since
 `_get(item, key)` reads either. A collection made from a dict has keys, and keeps them through
-every method that keeps, drops, orders or changes items. Venom's collect() returns this class too.
+every method that keeps, drops, orders or changes items.
 """
 
 from __future__ import annotations
 
+import enum
 import json
 import random
 from typing import Any, Callable, Iterable, SupportsIndex, TypeVar, overload
@@ -23,12 +24,36 @@ def _get(item: Any, key: str, default: Any = None) -> Any:
     return getattr(item, key, default)
 
 
+def _jsonDefault(value: Any) -> Any:
+    if isinstance(value, enum.Enum):
+        return value.value
+    if hasattr(value, "toDict"):
+        return value.toDict()
+    return str(value)
+
+
+def _blank(collectionClass: type) -> Any:
+    return collectionClass.__new__(collectionClass)
+
+
+class _AnyCollection(type):
+    """venom.Collection and venomorm.Collection are the same class in two packages, so that Venom runs
+    without VenomORM. isinstance() accepts either."""
+
+    def __instancecheck__(cls, instance: Any) -> bool:
+        if type.__instancecheck__(cls, instance):
+            return True
+        return cls.__name__ == "Collection" and any(
+            base.__name__ == "Collection" and isinstance(base, type) and type(base).__name__ == "_AnyCollection"
+            for base in type(instance).__mro__)
+
+
 T = TypeVar("T")
 Default = TypeVar("Default")
 
 
 @awaitable
-class Collection(list[T]):
+class Collection(list[T], metaclass=_AnyCollection):
     """A list with Laravel's collection methods. Collection[Post] is a collection of posts, for type hints."""
 
     _keys: list[Any] | None = None
@@ -48,8 +73,16 @@ class Collection(list[T]):
         return cls(items)
 
     def __reduce__(this) -> tuple:
-        """Pickled and copied from its items, so the keys are there before anything is added."""
-        return type(this), (this.all(),)
+        """Pickled and copied with its items and keys together, so they arrive in step."""
+        state = {**this.__dict__, "_items": list(this)}
+        if this._keys is not None:
+            state["_keys"] = list(this._keys)
+        return _blank, (type(this),), state
+
+    def __setstate__(this, state: dict[str, Any]) -> None:
+        state = dict(state)
+        list.extend(this, state.pop("_items", ()))
+        this.__dict__.update(state)
 
     # Keys ----------------------------------------------------------------
 
@@ -695,8 +728,6 @@ class Collection(list[T]):
         return this.toDict()
 
     def toJson(this, **options: Any) -> str:
-        from venomorm.casts import _jsonDefault
-
         return json.dumps(this.toDict(), default=_jsonDefault, **options)
 
     def __repr__(this) -> str:
