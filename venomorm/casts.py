@@ -6,13 +6,26 @@ import datetime
 import decimal
 import enum
 import json
+import re
 from typing import Any, Callable
 
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+# A date and time that ends in Z or an offset such as +02:00
+_NAMES_A_ZONE = re.compile(r"\d:\d\d(:\d\d(\.\d+)?)?\s?(Z|[+-]\d\d:?\d\d)$", re.IGNORECASE)
 
 # The class datetime casts and timestamps come back as. Laravel's Date::use(Carbon): a framework
 # can hand out its own datetime subclass, e.g. useDateClass(Carbon.instance).
 _dateFactory: Callable[[datetime.datetime], datetime.datetime] | None = None
+
+
+class JsonText(str):
+    """A string out of a json column that the database driver has decoded already. `'123'` stored as
+    JSON must not be decoded a second time into the number 123."""
+
+    @staticmethod
+    def loads(text: str | bytes) -> Any:
+        decoded = json.loads(text)
+        return JsonText(decoded) if isinstance(decoded, str) else decoded
 
 
 def useDateClass(factory: Callable[[datetime.datetime], datetime.datetime] | None) -> None:
@@ -59,6 +72,8 @@ def castFromDatabase(value: Any, castType: Any, model: Any = None, key: str | No
     if base in ("json", "array", "dict", "list", "object", "collection"):
         if isinstance(value, (dict, list)):
             decoded = value
+        elif isinstance(value, JsonText):
+            return str(value)
         else:
             try:
                 decoded = json.loads(value)
@@ -98,8 +113,6 @@ def castToDatabase(value: Any, castType: Any, model: Any = None, key: str | None
     if base == "hashed":
         return hashValue(value)
     if base in ("json", "array", "dict", "list", "object", "collection"):
-        if isinstance(value, str):
-            return value
         if hasattr(value, "all") and callable(value.all) and isinstance(value, list):
             value = value.all()  # a Collection, keyed or not
         return json.dumps(value, default=_jsonDefault)
@@ -110,12 +123,15 @@ def castToDatabase(value: Any, castType: Any, model: Any = None, key: str | None
             return value.strip().lower() in ("1", "true", "yes", "on", "t")
         return bool(value)
     if base in ("datetime", "date", "immutable_datetime", "immutable_date", "custom_datetime", "timestamp"):
+        if isinstance(value, str) and _NAMES_A_ZONE.search(value.strip()):
+            # '2026-01-01T10:00:00+02:00' is a moment, so it is stored as that moment in the app's timezone
+            value = toDatetime(value)
         if isinstance(value, datetime.datetime):
-            return value.strftime(DATE_FORMAT)
+            return inAppZone(value).strftime(DATE_FORMAT)
         if isinstance(value, datetime.date):
             return value.isoformat()
-        if isinstance(value, (int, float)) and base == "timestamp":
-            return datetime.datetime.fromtimestamp(value).strftime(DATE_FORMAT)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return datetime.datetime.fromtimestamp(value, appZone()).strftime(DATE_FORMAT)
         return value
     if base == "decimal":
         return str(value)
@@ -139,6 +155,8 @@ def toDatetime(value: Any) -> Any:
                 pass
         for layout in (DATE_FORMAT, "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%d"):
             try:
+                if _NAMES_A_ZONE.search(text):
+                    break
                 return datetime.datetime.strptime(text[:26] if "." in text else text[:19] if len(text) > 19 and "T" not in text[19:] else text, layout)
             except ValueError:
                 continue
@@ -163,6 +181,23 @@ def now() -> datetime.datetime:
     current = _clock() if _clock is not None else datetime.datetime.now()
     # Stored without a zone, the way Laravel writes `Y-m-d H:i:s`
     return current.replace(microsecond=0, tzinfo=None)
+
+
+def appZone() -> datetime.tzinfo | None:
+    """The timezone stored dates are in: the clock's (useNow), or None for the machine's own."""
+    return _clock().tzinfo if _clock is not None else None
+
+
+def inAppZone(value: datetime.datetime) -> datetime.datetime:
+    """The same moment, as the app's timezone writes it. A date without a zone is in that timezone already."""
+    return value if value.tzinfo is None else value.astimezone(appZone())
+
+
+def serializeDate(value: datetime.datetime) -> str:
+    """A moment as JSON carries it, in UTC as in Laravel: 2026-12-28T08:46:55.000000Z."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=appZone())  # still None without a clock: the machine's own timezone
+    return value.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _jsonDefault(value: Any) -> Any:

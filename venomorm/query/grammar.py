@@ -197,11 +197,11 @@ class Grammar:
     def compileUnions(this, query: "Builder") -> str:
         unions = query.unions
         query.unions = []
-        sql = "(" + this.compileSelect(query) + ")"
+        sql = this.wrapUnion(this.compileSelect(query))
         query.unions = unions
         for union in unions:
             keyword = " union all " if union["all"] else " union "
-            sql += keyword + "(" + union["query"].toSql() + ")"
+            sql += keyword + this.wrapUnion(union["query"].toSql())
         orders = this.compileOrders(query, query.unionOrders) if query.unionOrders else ""
         if orders:
             sql += " " + orders
@@ -210,6 +210,9 @@ class Grammar:
         if query.unionOffset is not None:
             sql += " " + this.compileOffset(query, query.unionOffset)
         return sql
+
+    def wrapUnion(this, sql: str) -> str:
+        return f"({sql})"
 
     def compileAggregate(this, query: "Builder", aggregate: dict) -> str:
         column = this.columnize(aggregate["columns"])
@@ -631,6 +634,10 @@ class Grammar:
 
 
 class SQLiteGrammar(Grammar):
+    def wrapUnion(this, sql: str) -> str:
+        """SQLite takes no parentheses around the queries of a union."""
+        return f"select * from ({sql})"
+
     def compileTruncate(this, query: "Builder") -> list[str]:
         table = this.wrapTable(query.fromTable)
         return [f"delete from sqlite_sequence where name = {this.placeholder}", f"delete from {table}"]

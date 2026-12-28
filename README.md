@@ -77,7 +77,7 @@ venomorm db:seed
 ```
 
 The full guide, with Flask, FastAPI and Django examples:
-[VenomORM outside Venom](https://venom.twelveai.app/docs/0.x/venomorm-standalone).
+[VenomORM outside Venom](https://venom.twelveai.app/docs/1.x/venomorm-standalone).
 
 ## Migrations
 

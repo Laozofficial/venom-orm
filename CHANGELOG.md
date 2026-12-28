@@ -3,13 +3,43 @@
 Every release of venomorm is listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/). Releases live on the branch of their line
-(`0.x` now, `1.x` after 1.0) and each one is tagged, so any version can be installed,
+(`0.x`, `1.x`) and each one is tagged, so any version can be installed,
 read and patched:
 
     pip install "venom-orm==0.0.2"   # imported as venomorm
     git checkout v0.0.1
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-28
+
+The first stable release. Everything documented keeps working in every 1.x release; the
+[API stability page](https://venom.twelveai.app/docs/1.x/stability) says exactly what that covers.
+
+### Added
+
+- `serializeDate()` on a model decides how its dates are serialized.
+- `select()` on a collection picks fields from every item.
+
+### Changed
+
+- **Breaking.** A model that declares neither `fillable` nor `guarded` refuses `create`, `update` and `fill` with
+  `MassAssignmentException`. With a `guarded` list, keys that are not columns are left out.
+- **Breaking.** Date and time attributes are serialized as UTC, `2026-05-01T12:00:00.000000Z`.
+- **Breaking.** A collection made from a dict keeps its keys through `map`, `filter`, `sortBy`, `take` and the like, and
+  `only` picks keys from it.
+- **Breaking.** `pluck` applies casts, a `json` cast stores a string as a JSON string, and `firstOrFail()` on a query
+  without a model raises `RecordsNotFoundException`.
+- Casts are taken from the column types for every model, also one that declares `fillable`.
+- The Venom packages it asks for are the 1.x ones.
+- Tested on Python 3.11 to 3.15.
+
+### Fixed
+
+- A date with a timezone is converted to the app's timezone when it is stored.
+- `merge`, `concat`, `push` and `prepend` on a collection made from a dict.
+- A `union` works on SQLite.
+- `replicate()` copies what the row stores, so an `encrypted` value is not encrypted a second time.
 
 ## [0.0.14] - 2026-12-22
 

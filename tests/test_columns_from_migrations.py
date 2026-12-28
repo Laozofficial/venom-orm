@@ -1,4 +1,4 @@
-"""A model with no fillable or guarded takes its columns, and casts for them, from its table."""
+"""What a model reads from its table: its columns and the casts for them. What it does not: which ones may be filled."""
 
 import datetime
 
@@ -19,23 +19,47 @@ def createArticles():
 
 
 class Article(Model):
-    pass
+    guarded = ["id"]
 
 
 def test_columns_are_read_from_the_table():
     createArticles()
     assert Article.columns() == ["id", "title", "body", "published", "published_on", "created_at", "updated_at"]
-    assert Article.usesTableColumns()
 
 
-def test_mass_assignment_follows_the_columns():
+def test_a_model_that_declares_nothing_takes_no_mass_assignment():
     createArticles()
-    article = Article.create({"title": "Hello", "body": "World", "published": True, "_token": "x",
-                              "id": 99, "created_at": "2000-01-01 00:00:00", "not_a_column": 1})
-    assert article.title == "Hello" and article.body == "World"
+
+    class Undeclared(Model):
+        table = "articles"
+
+    with pytest.raises(MassAssignmentException, match="fillable"):
+        Undeclared.create({"title": "Hello"})
+    article = Undeclared()
+    article.title = "Set by hand"
+    article.save()
+    with pytest.raises(MassAssignmentException):
+        article.update({"title": "Changed"})
+    assert Undeclared.first().title == "Set by hand"
+
+
+def test_guarded_leaves_out_what_it_lists_and_what_is_no_column():
+    createArticles()
+    article = Article.create({"title": "Hello", "id": 99, "_token": "x", "not_a_column": 1})
     assert article.id != 99
     assert "not_a_column" not in article.attributes and "_token" not in article.attributes
-    assert article.created_at.year != 2000
+
+
+def test_casts_do_not_depend_on_fillable():
+    createArticles()
+
+    class Listed(Model):
+        table = "articles"
+        fillable = ["title", "published", "published_on"]
+
+    Listed.create({"title": "x", "published": 1, "published_on": "2026-12-09"})
+    assert Listed.first().toDict()["published"] is True
+    assert Listed.first().published_on == datetime.date(2026, 12, 9)
 
 
 def test_casts_come_from_the_column_types():
@@ -51,6 +75,7 @@ def test_a_cast_on_the_model_wins():
 
     class StringlyArticle(Model):
         table = "articles"
+        guarded = []
         casts = {"published": "string"}
 
     StringlyArticle.create({"title": "x", "published": True})
@@ -65,7 +90,7 @@ def test_a_model_with_fillable_keeps_its_own_rules():
         fillable = ["title"]
 
     strict = Strict.create({"title": "Only", "body": "dropped"})
-    assert strict.body is None and not Strict.usesTableColumns()
+    assert strict.body is None
 
 
 def test_a_table_that_does_not_exist_yet_keeps_the_guard():

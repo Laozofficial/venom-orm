@@ -11,6 +11,7 @@ def makeTable():
 
 
 class Flight(Model, SoftDeletes, Prunable):
+    guarded = []
     pruned: list = []
 
     def prunable(this):
@@ -21,6 +22,7 @@ class Flight(Model, SoftDeletes, Prunable):
 
 
 class Booking(Model, MassPrunable):
+    guarded = []
     table = "flights"
 
     def prunable(this):
