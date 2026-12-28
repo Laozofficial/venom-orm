@@ -7,7 +7,7 @@ import contextvars
 import pytest
 
 from tests.asyncsupport import awaitIn, fileDatabase, run  # noqa: F401  (fixture)
-from venomorm import DB, QueryException, Schema
+from venomorm import DB, QueryException, RecordsNotFoundException, Schema
 from venomorm.pagination import Cursor
 
 
@@ -44,7 +44,7 @@ def test_get_first_find_and_value(users):
         assert (await DB.table("users").get("name", "votes"))[0] == {"name": "Ada", "votes": 10}
         assert (await DB.table("users").where("name", "Bob").sole())["votes"] == 3
         assert await DB.table("users").where("name", "Bob").soleValue("email") == "bob@example.com"
-        with pytest.raises(QueryException):
+        with pytest.raises(RecordsNotFoundException):
             await DB.table("users").where("id", 99).firstOrFail()
     run(work())
 

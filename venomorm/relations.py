@@ -134,7 +134,11 @@ def _attributeLoads(code: Any) -> dict[int, tuple[Any, bool]]:
     for index, instruction in enumerate(instructions[:-1]):
         if instruction.opname in ("LOAD_ATTR", "LOAD_METHOD"):
             following = instructions[index + 1]
-            found[instruction.offset] = (instruction.argval, following.opname in ("CALL", "PRECALL") and following.arg == 0)
+            # From Python 3.12 the read says itself whether it is a method call: its lowest bit. Without it,
+            # `for tag in post.tags` in a generator ends in the same empty CALL on Python 3.15.
+            readsMethod = instruction.opname == "LOAD_METHOD" or sys.version_info < (3, 12) or bool(instruction.arg & 1)
+            found[instruction.offset] = (instruction.argval,
+                                         readsMethod and following.opname in ("CALL", "PRECALL") and following.arg == 0)
     return found
 
 

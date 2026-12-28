@@ -111,9 +111,6 @@ def isFillable(model: type, column: str, fillable: list[str], guarded: list[str]
     if fillable:
         return column in fillable
     if guarded == ["*"]:
-        usesTableColumns = getattr(model, "usesTableColumns", None)
-        if callable(usesTableColumns) and usesTableColumns():
-            return column not in model.protectedColumns()
         return False
     return column not in guarded
 

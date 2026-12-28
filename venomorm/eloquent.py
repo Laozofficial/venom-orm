@@ -640,7 +640,23 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
 
     def pluck(this, column: str, key: str | None = None) -> Collection:
         this._applyGlobalScopes()
-        return this.query.pluck(column, key)
+        return this._castPlucked(this.query.pluck(column, key), column)
+
+    def _castPlucked(this, plucked: Collection, column: str) -> Collection:
+        """Plucked values read as the model's attribute would: a cast date is a date, a cast bool a bool."""
+        name = column.rpartition(".")[2] if isinstance(column, str) else ""
+        model = this.modelClass()
+        accessor = type(model)._accessorDeclarations.get(name)
+        dates = (model.CREATED_AT, model.UPDATED_AT, model.DELETED_AT)
+        if not name or (accessor is None and name not in type(model).getCasts() and name not in dates):
+            return plucked
+
+        def read(value: Any) -> Any:
+            row = type(model)()
+            row.attributes[name] = value
+            return row.getAttribute(name)
+
+        return plucked.map(read)
 
     def value(this, column: str) -> Any:
         this._applyGlobalScopes()
@@ -862,7 +878,7 @@ class EloquentBuilder(Generic[ModelT], QueryMethods):
 
     async def _pluckAsync(this, column: str, key: str | None = None) -> Collection:
         this._applyGlobalScopes()
-        return await this.query._pluckAsync(column, key)
+        return this._castPlucked(await this.query._pluckAsync(column, key), column)
 
     async def _valueAsync(this, column: str) -> Any:
         this._applyGlobalScopes()

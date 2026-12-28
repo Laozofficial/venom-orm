@@ -57,9 +57,9 @@ MODEL = '''from venomorm import HasFactory, Model
 class {className}(HasFactory, Model):
     # The table name comes from the class ({table}). Override it with: table = '{table}'
 
-    # Mass assignment, as in Laravel: the columns a request may fill, the ones it may not, or
-    # both. With neither, every column of the table but id and the timestamps can be filled.
-    # fillable = ['title', 'body']
+    # Mass assignment, as in Laravel: a model takes no values from create() or update() until it
+    # says which columns a request may fill. guarded lists the ones it may not, instead.
+    fillable = []
     # guarded = ['is_admin']
 
     # Casts written here win over the ones read from the column types.

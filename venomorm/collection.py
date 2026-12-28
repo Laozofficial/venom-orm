@@ -1,7 +1,8 @@
-"""Laravel's Collection over query results: a list that knows the useful verbs.
+"""Laravel's Collection: a list that knows the useful verbs.
 
-Works for dict rows from the query builder and for Model instances alike, since
-`_get(item, key)` reads either.
+Works for plain values, dict rows from the query builder and Model instances alike, since
+`_get(item, key)` reads either. A collection made from a dict has keys, and keeps them through
+every method that keeps, drops, orders or changes items. Venom's collect() returns this class too.
 """
 
 from __future__ import annotations
@@ -30,9 +31,13 @@ Default = TypeVar("Default")
 class Collection(list[T]):
     """A list with Laravel's collection methods. Collection[Post] is a collection of posts, for type hints."""
 
+    _keys: list[Any] | None = None
+
     def __init__(this, items: Iterable[Any] | dict | None = None) -> None:
+        if isinstance(items, Collection) and items._keys is not None:
+            items = dict(zip(items._keys, list(items)))
         if isinstance(items, dict):
-            this._keys: list[Any] | None = list(items.keys())
+            this._keys = list(items.keys())
             super().__init__(items.values())
         else:
             this._keys = None
@@ -42,9 +47,108 @@ class Collection(list[T]):
     def make(cls, items: Iterable[Any] | None = None) -> "Collection":
         return cls(items)
 
+    def __reduce__(this) -> tuple:
+        """Pickled and copied from its items, so the keys are there before anything is added."""
+        return type(this), (this.all(),)
+
+    # Keys ----------------------------------------------------------------
+
+    def _pick(this, positions: Iterable[int]) -> "Collection[T]":
+        """The items at these positions, each still under its key when the collection has keys."""
+        items = list(this)
+        if this._keys is None:
+            return Collection([items[position] for position in positions])
+        return Collection({this._keys[position]: items[position] for position in positions})
+
+    def _where(this, check: Callable[[Any], Any]) -> "Collection[T]":
+        return this._pick([position for position, item in enumerate(this) if check(item)])
+
+    def _nextKey(this) -> int:
+        """The key an item without one gets, as PHP numbers it: one more than the highest number used."""
+        return max((key for key in this._keys or [] if isinstance(key, int) and not isinstance(key, bool)), default=-1) + 1
+
+    # The list methods that add and remove items keep the keys in step with them.
+
+    def append(this, item: Any) -> None:
+        if this._keys is not None:
+            this._keys.append(this._nextKey())
+        list.append(this, item)
+
+    def extend(this, items: Iterable[Any]) -> None:
+        for item in list(items):
+            this.append(item)
+
+    def __iadd__(this, items: Iterable[Any]) -> "Collection[T]":  # type: ignore[override,misc]
+        this.extend(items)
+        return this
+
+    def insert(this, position: SupportsIndex, item: Any) -> None:
+        if this._keys is not None:
+            this._keys.insert(position, this._nextKey())
+        list.insert(this, position, item)
+
+    def _position(this, key: Any) -> int:
+        """Where a key's item is. A plain collection is indexed by position already."""
+        if this._keys is None:
+            return key
+        try:
+            return this._keys.index(key)
+        except ValueError:
+            raise KeyError(key) from None
+
+    def pop(this, key: Any = -1) -> Any:
+        """The last item, or the item under a key (a position, for a plain collection), taken out."""
+        if this._keys is None:
+            return list.pop(this, key)
+        position = len(this) - 1 if key == -1 and -1 not in this._keys else this._position(key)
+        this._keys.pop(position)
+        return list.pop(this, position)
+
+    def remove(this, item: Any) -> None:
+        position = list.index(this, item)
+        if this._keys is not None:
+            this._keys.pop(position)
+        list.pop(this, position)
+
+    def clear(this) -> None:
+        if this._keys is not None:
+            this._keys.clear()
+        list.clear(this)
+
+    def sort(this, *, key: Callable[[Any], Any] | None = None, reverse: bool = False) -> None:
+        if this._keys is None:
+            list.sort(this, key=key, reverse=reverse)
+            return
+        items = list(this)
+        order = sorted(range(len(items)), key=lambda position: key(items[position]) if key else items[position], reverse=reverse)
+        this._keys = [this._keys[position] for position in order]
+        list.__setitem__(this, slice(None), [items[position] for position in order])
+
+    def __setitem__(this, key: Any, item: Any) -> None:
+        if this._keys is None:
+            list.__setitem__(this, key, item)
+        elif isinstance(key, slice):
+            raise TypeError("A collection with keys cannot be assigned to by slice. Set each key, or call values() first.")
+        elif key in this._keys:
+            list.__setitem__(this, this._keys.index(key), item)
+        else:
+            this._keys.append(key)
+            list.append(this, item)
+
+    def __delitem__(this, key: Any) -> None:
+        if this._keys is None:
+            list.__delitem__(this, key)
+        elif isinstance(key, slice):
+            del this._keys[key]
+            list.__delitem__(this, key)
+        else:
+            position = this._position(key)
+            this._keys.pop(position)
+            list.__delitem__(this, position)
+
     # Access --------------------------------------------------------------
 
-    def all(this) -> list[Any]:
+    def all(this) -> Any:
         if this._keys is not None:
             return dict(zip(this._keys, this))
         return list(this)
@@ -113,18 +217,19 @@ class Collection(list[T]):
         return Collection(random.sample(list(this), min(number, len(this))))
 
     def take(this, limit: int) -> "Collection[T]":
-        return Collection(this[:limit] if limit >= 0 else this[limit:])
+        return this._pick(range(len(this))[:limit] if limit >= 0 else range(len(this))[limit:])
 
     def skip(this, count: int) -> "Collection[T]":
-        return Collection(this[count:])
+        return this._pick(range(len(this))[count:])
 
     def chunk(this, size: int) -> "Collection":
-        return Collection([Collection(this[index:index + size]) for index in range(0, len(this), size)])
+        return Collection([this._pick(range(len(this))[index:index + size]) for index in range(0, len(this), size)])
 
     # Transforming --------------------------------------------------------
 
     def map(this, callback: Callable[[Any], Any]) -> "Collection":
-        return Collection([callback(item) for item in this])
+        changed = [callback(item) for item in this]
+        return Collection(changed if this._keys is None else dict(zip(this._keys, changed)))
 
     def mapWithKeys(this, callback: Callable[[Any], dict]) -> "Collection":
         merged: dict = {}
@@ -142,12 +247,10 @@ class Collection(list[T]):
         return this
 
     def filter(this, callback: Callable[[Any], bool] | None = None) -> "Collection[T]":
-        if callback is None:
-            return Collection([item for item in this if item])
-        return Collection([item for item in this if callback(item)])
+        return this._where(callback if callback is not None else bool)
 
     def reject(this, callback: Callable[[Any], bool]) -> "Collection[T]":
-        return Collection([item for item in this if not callback(item)])
+        return this._where(lambda item: not callback(item))
 
     def where(this, key: str, operator: Any = None, value: Any = None) -> "Collection[T]":
         if value is None and operator is not None and not isinstance(operator, str):
@@ -160,21 +263,21 @@ class Collection(list[T]):
             "<": lambda actual: actual is not None and actual < value, "<=": lambda actual: actual is not None and actual <= value,
         }
         check = checks.get(operator or "=", checks["="])
-        return Collection([item for item in this if check(_get(item, key))])
+        return this._where(lambda item: check(_get(item, key)))
 
     def whereIn(this, key: str, values: Iterable[Any]) -> "Collection[T]":
         allowed = set(values)
-        return Collection([item for item in this if _get(item, key) in allowed])
+        return this._where(lambda item: _get(item, key) in allowed)
 
     def whereNotIn(this, key: str, values: Iterable[Any]) -> "Collection[T]":
         blocked = set(values)
-        return Collection([item for item in this if _get(item, key) not in blocked])
+        return this._where(lambda item: _get(item, key) not in blocked)
 
     def whereNull(this, key: str) -> "Collection[T]":
-        return Collection([item for item in this if _get(item, key) is None])
+        return this._where(lambda item: _get(item, key) is None)
 
     def whereNotNull(this, key: str) -> "Collection[T]":
-        return Collection([item for item in this if _get(item, key) is not None])
+        return this._where(lambda item: _get(item, key) is not None)
 
     def pluck(this, value: str, key: str | None = None) -> "Collection":
         if key is None:
@@ -196,26 +299,27 @@ class Collection(list[T]):
 
     def sortBy(this, key: str | Callable[[Any], Any], descending: bool = False) -> "Collection[T]":
         keyFunction = key if callable(key) else (lambda item: _get(item, key))
-        return Collection(sorted(this, key=keyFunction, reverse=descending))
+        items = list(this)
+        return this._pick(sorted(range(len(items)), key=lambda position: keyFunction(items[position]), reverse=descending))
 
     def sortByDesc(this, key: str | Callable[[Any], Any]) -> "Collection[T]":
         return this.sortBy(key, descending=True)
 
     def reverse(this) -> "Collection[T]":  # type: ignore[override]
-        return Collection(list(reversed(this)))
+        return this._pick(reversed(range(len(this))))
 
     def unique(this, key: str | None = None) -> "Collection[T]":
         seen = set()
         kept = []
-        for item in this:
+        for position, item in enumerate(this):
             marker = item if key is None else _get(item, key)
             if isinstance(marker, (dict, list)):
                 marker = json.dumps(marker, sort_keys=True, default=str)
             if marker in seen:
                 continue
             seen.add(marker)
-            kept.append(item)
-        return Collection(kept)
+            kept.append(position)
+        return this._pick(kept)
 
     def values(this) -> "Collection[T]":
         return Collection(list(this))
@@ -224,17 +328,35 @@ class Collection(list[T]):
         return Collection(this._keys if this._keys is not None else list(range(len(this))))
 
     def merge(this, other: Iterable[Any]) -> "Collection":
-        return Collection(list(this) + list(other))
+        """Both sets of items. Where both have keys, a named key of `other` replaces the same key here."""
+        others = Collection(other)
+        if this._keys is None and others._keys is None:
+            return Collection(list(this) + list(others))
+        merged = Collection({})
+        for part in (this, others):
+            for key, item in zip(part._keys if part._keys is not None else range(len(part)), part):
+                if isinstance(key, int):
+                    merged.append(item)
+                else:
+                    merged[key] = item
+        return merged
 
     def concat(this, other: Iterable[Any]) -> "Collection":
-        return this.merge(other)
+        """The items of `other` after these ones. Nothing is replaced: they get new numbers for keys."""
+        joined = this._pick(range(len(this)))
+        joined.extend(Collection(other))
+        return joined
 
     def push(this, item: Any) -> "Collection[T]":
         this.append(item)
         return this
 
     def prepend(this, item: Any) -> "Collection[T]":
-        this.insert(0, item)
+        if this._keys is not None:
+            # The numbers move up one, as in PHP; named keys stay as they are
+            numbers = iter(range(1, len(this._keys) + 1))
+            this._keys = [0] + [next(numbers) if isinstance(key, int) else key for key in this._keys]
+        list.insert(this, 0, item)
         return this
 
     def flatten(this) -> "Collection":
@@ -250,8 +372,16 @@ class Collection(list[T]):
         return Collection([inner for item in this for inner in item])
 
     def only(this, keys: Iterable[str]) -> "Collection":
+        """From a collection with keys, the items under these keys. From rows or models, these fields of each."""
         wanted = list(keys)
-        return Collection([{key: _get(item, key) for key in wanted} for item in this])
+        if this._keys is not None:
+            return this._pick([position for position, key in enumerate(this._keys) if key in wanted])
+        return this.select(wanted)
+
+    def select(this, keys: Iterable[str]) -> "Collection":
+        """Each item reduced to these fields, as a dict."""
+        wanted = list(keys)
+        return this.map(lambda item: {key: _get(item, key) for key in wanted})
 
     # Reducing ------------------------------------------------------------
 
@@ -299,9 +429,10 @@ class Collection(list[T]):
         return glue.join(str(_get(item, key)) for item in this)
 
     def partition(this, callback: Callable[[Any], bool]) -> tuple["Collection[T]", "Collection[T]"]:
-        passed = Collection([item for item in this if callback(item)])
-        failed = Collection([item for item in this if not callback(item)])
-        return passed, failed
+        passed, failed = [], []
+        for position, item in enumerate(this):
+            (passed if callback(item) else failed).append(position)
+        return this._pick(passed), this._pick(failed)
 
     def every(this, callback: Callable[[Any], bool]) -> bool:
         return all(callback(item) for item in this)

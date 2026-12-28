@@ -812,13 +812,6 @@ class Model(metaclass=ModelMeta):
     # Mass assignment -------------------------------------------------------
 
     def fill(this, attributes: dict[str, Any]) -> Self:
-        if type(this).usesTableColumns():
-            # No fillable or guarded on the model: its table's columns decide, and anything else
-            # (_token, _method, a typo) is left out, as Laravel leaves out keys not in $fillable.
-            for key, value in attributes.items():
-                if this.isFillable(key):
-                    this.setAttribute(key, value)
-            return this
         # As in Laravel: a key that is not fillable is left out. Only a model with nothing
         # fillable at all says so, or every model after preventSilentlyDiscardingAttributes().
         totallyGuarded = this.isTotallyGuarded()
@@ -909,18 +902,16 @@ class Model(metaclass=ModelMeta):
     def isFillable(this, key: str) -> bool:
         if Model._unguarded:
             return True
-        if type(this).usesTableColumns():
-            return key in type(this).columns() and key not in type(this).protectedColumns()
         if key in this.fillable:
             return True
-        if this.guarded == ["*"] and not this.fillable:
+        if this.fillable or this.guarded == ["*"] or key in this.guarded:
             return False
-        if this.fillable:
-            return False
-        return key not in this.guarded
+        # guarded lists some columns: what is no column at all (_token, a typo) is left out too
+        columns = type(this).columns() if this.guarded else []
+        return not columns or key in columns
 
     def isTotallyGuarded(this) -> bool:
-        return not Model._unguarded and not this.fillable and this.guarded == ["*"] and not type(this).usesTableColumns()
+        return not Model._unguarded and not this.fillable and this.guarded == ["*"]
 
     # Columns from the migration ---------------------------------------------
 
@@ -949,37 +940,10 @@ class Model(metaclass=ModelMeta):
         return list(cls.columnTypes())
 
     @classmethod
-    def declaresMassAssignment(cls) -> bool:
-        """True when the model, or a parent of it, sets fillable or guarded itself."""
-        # Asked on every attribute read, so the answer is kept for as long as the class's own
-        # fillable and guarded are the same objects.
-        own = vars(cls)
-        signature = (own.get("fillable", _UNSET), own.get("guarded", _UNSET))
-        remembered = _declaresCache.get(cls)
-        if remembered is not None and remembered[0][0] is signature[0] and remembered[0][1] is signature[1]:
-            return remembered[1]
-        declares = any("fillable" in vars(klass) or "guarded" in vars(klass)
-                       for klass in cls.__mro__ if klass is not Model and issubclass(klass, Model))
-        _declaresCache[cls] = (signature, declares)
-        return declares
-
-    @classmethod
-    def usesTableColumns(cls) -> bool:
-        """With no fillable or guarded on the model, mass assignment follows the table's columns."""
-        return not cls.declaresMassAssignment() and bool(cls.columns())
-
-    @classmethod
-    def protectedColumns(cls) -> set[str]:
-        """Never mass assigned from the table: the primary key and the timestamps the model keeps."""
-        return {column for column in (cls.primaryKey, cls.CREATED_AT, cls.UPDATED_AT, cls.DELETED_AT) if column}
-
-    @classmethod
     def getCasts(cls) -> dict[str, str]:
-        """The casts written on the model. A model that takes its columns from its table (no fillable
-        or guarded) also gets casts read from the column types: a boolean column reads as True or
-        False, a date column as a date, a datetime column as a datetime. Casts written here win."""
-        if cls.declaresMassAssignment():
-            return cls.casts
+        """The casts written on the model, and casts read from the column types: a boolean column
+        reads as True or False, a date column as a date, a datetime column as a datetime. Casts
+        written here win."""
         types = cls.columnTypes()
         if not types:
             return cls.casts
@@ -1773,6 +1737,17 @@ class Model(metaclass=ModelMeta):
 
     # Serialisation -----------------------------------------------------------
 
+    def serializeDate(this, date: datetime.datetime) -> str:
+        """How a date and time is written by toDict() and toJson(). Override it for another format."""
+        return casts.serializeDate(date)
+
+    def _serialised(this, value: Any) -> Any:
+        if isinstance(value, datetime.datetime):
+            return this.serializeDate(value)
+        if isinstance(value, datetime.date):
+            return value.isoformat()
+        return value
+
     def toDict(this) -> dict[str, Any]:
         data: dict[str, Any] = {}
         for key, value in this.attributes.items():
@@ -1780,9 +1755,9 @@ class Model(metaclass=ModelMeta):
                 continue
             if key in this.hidden:
                 continue
-            data[key] = _serialisable(this._castAttribute(key, value))
+            data[key] = this._serialised(this._castAttribute(key, value))
         for key in this.getAppends():
-            data[key] = _serialisable(this.getAttribute(key))
+            data[key] = this._serialised(this.getAttribute(key))
         for name, value in this.relations.items():
             if name in this.hidden:
                 continue
@@ -1908,7 +1883,7 @@ _RelatedCollection = RelatedCollection  # the name earlier releases used
 
 def _plainForDatabase(value: Any, dateFormat: str) -> Any:
     if isinstance(value, datetime.datetime):
-        return value.strftime(dateFormat)
+        return casts.inAppZone(value).strftime(dateFormat)
     if isinstance(value, datetime.date):
         return value.isoformat()
     if isinstance(value, (dict, list)):
@@ -1918,22 +1893,12 @@ def _plainForDatabase(value: Any, dateFormat: str) -> Any:
     return value
 
 
-def _serialisable(value: Any) -> Any:
-    if isinstance(value, datetime.datetime):
-        return value.strftime("%Y-%m-%dT%H:%M:%S")
-    if isinstance(value, datetime.date):
-        return value.isoformat()
-    return value
-
-
 # Make a model with no results raise the right thing when iterated by mistake
 ModelNotFound.__module__ = "venomorm"
 
 
 _columnCache: dict[tuple[int, str], dict[str, str]] = {}
 _castCache: dict[tuple[type, int], dict[str, str]] = {}
-_declaresCache: dict[type, tuple[tuple[Any, Any], bool]] = {}
-_UNSET = object()
 _DATE_CASTS = ("datetime", "immutable_datetime", "date", "immutable_date", "timestamp")
 
 
@@ -1941,7 +1906,6 @@ def flushColumnCache() -> None:
     """Forget the columns read so far; the schema builder calls this after every change."""
     _columnCache.clear()
     _castCache.clear()
-    _declaresCache.clear()
 
 
 def _castForColumnType(columnType: str) -> str | None:

@@ -919,7 +919,7 @@ class Builder:
     def firstOrFail(this, *columns: Any) -> Any:
         result = this.first(*columns)
         if result is None:
-            raise QueryException("No record found for the query.", this.toSql(), this.getBindings())
+            raise RecordsNotFoundException()
         return result
 
     def sole(this, *columns: Any) -> Any:
@@ -1368,7 +1368,7 @@ class Builder:
     async def _firstOrFailAsync(this, *columns: Any) -> Any:
         result = await this._firstAsync(*columns)
         if result is None:
-            raise QueryException("No record found for the query.", this.toSql(), this.getBindings())
+            raise RecordsNotFoundException()
         return result
 
     async def _soleAsync(this, *columns: Any) -> Any:
