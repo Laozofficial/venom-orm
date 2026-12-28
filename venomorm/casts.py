@@ -18,6 +18,16 @@ _NAMES_A_ZONE = re.compile(r"\d:\d\d(:\d\d(\.\d+)?)?\s?(Z|[+-]\d\d:?\d\d)$", re.
 _dateFactory: Callable[[datetime.datetime], datetime.datetime] | None = None
 
 
+class JsonText(str):
+    """A string out of a json column that the database driver has decoded already. `'123'` stored as
+    JSON must not be decoded a second time into the number 123."""
+
+    @staticmethod
+    def loads(text: str | bytes) -> Any:
+        decoded = json.loads(text)
+        return JsonText(decoded) if isinstance(decoded, str) else decoded
+
+
 def useDateClass(factory: Callable[[datetime.datetime], datetime.datetime] | None) -> None:
     """Make every datetime attribute an instance of your own class: useDateClass(Carbon.instance).
     Pass None to go back to plain datetimes."""
@@ -62,6 +72,8 @@ def castFromDatabase(value: Any, castType: Any, model: Any = None, key: str | No
     if base in ("json", "array", "dict", "list", "object", "collection"):
         if isinstance(value, (dict, list)):
             decoded = value
+        elif isinstance(value, JsonText):
+            return str(value)
         else:
             try:
                 decoded = json.loads(value)

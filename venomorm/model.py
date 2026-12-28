@@ -1264,7 +1264,10 @@ class Model(metaclass=ModelMeta):
         if usesUniqueIds(type(this)):
             skipped |= set(this.uniqueIds())
         copy = type(this)()
-        copy.forceFill({key: value for key, value in this.attributes.items() if key not in skipped})
+        # What the row stores is copied as it is: a cast would encode JSON, or encrypt, a second time
+        this._mergeCachedCasts()
+        copy.setRawAttributes({key: _plainForDatabase(value, this.dateFormat)
+                               for key, value in this.attributes.items() if key not in skipped})
         object.__setattr__(copy, "relations", dict(this.relations))
         copy._fireEvent("replicating")
         return copy
@@ -1886,7 +1889,7 @@ def _plainForDatabase(value: Any, dateFormat: str) -> Any:
         return casts.inAppZone(value).strftime(dateFormat)
     if isinstance(value, datetime.date):
         return value.isoformat()
-    if isinstance(value, (dict, list)):
+    if isinstance(value, (dict, list, casts.JsonText)):
         return json.dumps(value, default=str)
     if isinstance(value, Model):
         return value.getKey()

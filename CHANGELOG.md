@@ -39,6 +39,7 @@ The first stable release. Everything documented keeps working in every 1.x relea
 - A date with a timezone is converted to the app's timezone when it is stored.
 - `merge`, `concat`, `push` and `prepend` on a collection made from a dict.
 - A `union` works on SQLite.
+- `replicate()` copies what the row stores, so an `encrypted` value is not encrypted a second time.
 
 ## [0.0.14] - 2026-12-22
 

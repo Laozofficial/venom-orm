@@ -82,3 +82,27 @@ def test_union_runs_and_a_missing_row_says_so(readings):
     assert [row["name"] for row in first.union(second).orderBy("name", "desc").limit(2).get()] == ["b", "a"]
     with pytest.raises(RecordsNotFoundException):
         DB.table("readings").where("name", "nobody").firstOrFail()
+
+
+def test_a_copied_model_keeps_its_json_and_a_decoded_string_is_not_decoded_again(tmp_path):
+    from venomorm.casts import JsonText, castFromDatabase
+
+    with Schema.create("settings") as table:
+        table.id()
+        table.text("options")
+
+    class Setting(Model):
+        fillable = ["options"]
+        casts = {"options": "array"}
+        timestamps = False
+
+    for value in ({"a": [1, "2"]}, "123", ["x"]):
+        original = Setting.find(Setting.create({"options": value}).id)
+        copy = original.replicate()
+        copy.save()
+        assert Setting.find(copy.id).options == value
+
+    # psycopg decodes a json column itself, and hands a string over as a JsonText
+    decoded = JsonText.loads('"123"')
+    assert castFromDatabase(decoded, "array") == "123" and type(castFromDatabase(decoded, "array")) is str
+    assert JsonText.loads('{"a": 1}') == {"a": 1}

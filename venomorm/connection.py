@@ -243,6 +243,9 @@ class Connection:
         try:
             import psycopg
             from psycopg.rows import dict_row
+            from psycopg.types.json import set_json_loads
+
+            from venomorm.casts import JsonText
         except ImportError as missing:
             raise ImportError("PostgreSQL needs the psycopg driver. Install it with: pip install venom-orm[pgsql] (or pip install venom-framework[pgsql] in a Venom app)") from missing
         options = dict(
@@ -259,6 +262,7 @@ class Connection:
         if config.get("options"):
             options.update(config["options"])
         raw = psycopg.connect(**options)
+        set_json_loads(JsonText.loads, raw)
         if config.get("search_path"):
             raw.execute(f"set search_path to {config['search_path']}")
         return raw
