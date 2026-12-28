@@ -45,7 +45,7 @@ def lagosApp():
 ])
 def test_a_moment_is_stored_in_the_app_timezone_and_sent_as_utc(readings, lagosApp, moment):
     reading = Reading.create({"seen_at": moment})
-    assert DB.table("readings").value("seen_at") == "2026-01-01 10:00:00"
+    assert str(DB.table("readings").value("seen_at")) == "2026-01-01 10:00:00"
     assert reading.fresh().toDict()["seen_at"] == "2026-01-01T09:00:00.000000Z"
     assert reading.toDict()["created_at"] == "2026-01-01T11:00:00.000000Z"
 
