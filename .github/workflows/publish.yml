@@ -25,8 +25,8 @@ jobs:
           read name version < <(python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; print(p['name'], p['version'])")
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$version]' heading. Move the [Unreleased] entries under it."; exit 1; }
           if [ "$name" = "venom-framework" ]; then page=releases.md; anchor="venom-${version//./-}"; title="Venom $version"; else page=package-releases.md; anchor="$name-${version//./-}"; title="$name $version"; fi
-          curl -fsSL "https://raw.githubusercontent.com/Laozofficial/venom-docs/0.x/$page" -o notes.md
-          grep -q "<a name=\"$anchor\"></a>" notes.md || { echo "::error::Release notes for $title are not in the documentation yet. Add a \"$title\" section to $page in venom-docs and merge it to 0.x, then re-run this workflow."; exit 1; }
+          curl -fsSL "https://raw.githubusercontent.com/Laozofficial/venom-docs/${version%%.*}.x/$page" -o notes.md
+          grep -q "<a name=\"$anchor\"></a>" notes.md || { echo "::error::Release notes for $title are not in the documentation yet. Add a \"$title\" section to $page in venom-docs and merge it to ${version%%.*}.x, then re-run this workflow."; exit 1; }
       - run: pip install build
       - run: python -m build
       - uses: actions/upload-artifact@v4
